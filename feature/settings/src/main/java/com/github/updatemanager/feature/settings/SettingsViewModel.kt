@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.github.updatemanager.core.download.CachedDownloadFile
 import com.github.updatemanager.core.download.DownloadManager
 import com.github.updatemanager.core.model.AppLogger
+import com.github.updatemanager.core.model.BackgroundCheckTrigger
 import com.github.updatemanager.core.model.AssetRule
 import com.github.updatemanager.core.model.LogEntry
 import com.github.updatemanager.core.model.MirrorConfig
@@ -254,6 +255,16 @@ class SettingsViewModel(
         viewModelScope.launch {
             settingsStore.setAutoCheckHours(hours)
             AppLogger.info("Settings", "后台检查间隔调整为 ${hours.coerceIn(1, 168)} 小时")
+        }
+    }
+
+    /** 立即投递一次后台检查任务（用于验证 WorkManager + 通知链路，不影响周期调度）。 */
+    fun runBackgroundCheckNow() {
+        if (BackgroundCheckTrigger.trigger()) {
+            _state.update { it.copy(message = "已提交后台检查任务，稍后查看通知或运行日志") }
+        } else {
+            AppLogger.error("Worker", "提交后台检查任务失败：触发点未注册")
+            _state.update { it.copy(message = "提交失败：后台检查组件未初始化") }
         }
     }
 
