@@ -1,6 +1,15 @@
 package com.github.updatemanager.feature.home
 
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -35,6 +44,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +63,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.github.updatemanager.core.model.DownloadProgress
 import com.github.updatemanager.core.model.DownloadStatus
@@ -79,6 +92,53 @@ fun HomeRoute(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+
+    // region 运行时权限：通知 + 安装未知应用（自动弹窗引导，返回页面时自动刷新状态）
+    var notificationsGranted by remember { mutableStateOf(hasNotificationPermission(context)) }
+    var canInstallPackages by remember { mutableStateOf(context.packageManager.canRequestPackageInstalls()) }
+    var notificationDeniedOnce by remember { mutableStateOf(false) }
+    var showPermissionDialog by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        notificationsGranted = granted
+        if (!granted) notificationDeniedOnce = true
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notificationsGranted = hasNotificationPermission(context)
+                canInstallPackages = context.packageManager.canRequestPackageInstalls()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(Unit) {
+        if (!PermissionPromptSession.dismissed && (!notificationsGranted || !canInstallPackages)) {
+            showPermissionDialog = true
+        }
+    }
+    LaunchedEffect(notificationsGranted, canInstallPackages) {
+        if (notificationsGranted && canInstallPackages) showPermissionDialog = false
+    }
+    val requestNotifications: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationDeniedOnce) {
+            runCatching { notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        } else {
+            openNotificationSettings(context)
+        }
+    }
+    val openInstallSettings: () -> Unit = {
+        runCatching {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+    }
+    // endregion
 
     LaunchedEffect(state.message) {
         val message = state.message
@@ -117,6 +177,32 @@ fun HomeRoute(
                         onRefresh = { viewModel.refresh(forceRefresh = true) },
                         onAdd = viewModel::openBindDialog,
                     )
+                }
+                if (!notificationsGranted || !canInstallPackages) {
+                    item(key = "permissions") {
+                        GlassCard(onClick = { showPermissionDialog = true }) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "权限未完整授予",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        buildString {
+                                            if (!notificationsGranted) append("通知权限未开启")
+                                            if (!notificationsGranted && !canInstallPackages) append(" · ")
+                                            if (!canInstallPackages) append("安装未知应用权限未开启")
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Text("去授权", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
                 }
                 val error = state.error
                 if (!error.isNullOrBlank()) {
@@ -169,6 +255,101 @@ fun HomeRoute(
     val prompt = state.installPrompt
     if (prompt != null) {
         InstallPromptDialog(prompt = prompt, onConfirm = viewModel::installPromptAction, onDismiss = viewModel::dismissInstallPrompt)
+    }
+    if (showPermissionDialog) {
+        PermissionGuideDialog(
+            notificationsGranted = notificationsGranted,
+            canInstallPackages = canInstallPackages,
+            onRequestNotifications = requestNotifications,
+            onOpenInstallSettings = openInstallSettings,
+            onDismiss = {
+                showPermissionDialog = false
+                PermissionPromptSession.dismissed = true
+            },
+        )
+    }
+}
+
+/** 本次进程内用户是否已对自动权限弹窗选择「稍后再说」，避免返回首页时反复打扰。 */
+private object PermissionPromptSession {
+    var dismissed: Boolean = false
+}
+
+@Composable
+private fun PermissionGuideDialog(
+    notificationsGranted: Boolean,
+    canInstallPackages: Boolean,
+    onRequestNotifications: () -> Unit,
+    onOpenInstallSettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("授予必要权限") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "用于展示下载进度通知与调起系统安装器更新 APK。拒绝后仍可浏览，但对应功能会受限；首页会保留提示入口，随时可重新授权。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                PermissionItem(
+                    title = "通知权限",
+                    description = "下载进度、完成与失败提醒",
+                    granted = notificationsGranted,
+                    actionText = if (notificationsGranted) null else "允许",
+                    onAction = onRequestNotifications,
+                )
+                PermissionItem(
+                    title = "安装未知应用",
+                    description = "安装下载的 APK 更新包",
+                    granted = canInstallPackages,
+                    actionText = if (canInstallPackages) null else "去授权",
+                    onAction = onOpenInstallSettings,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(if (notificationsGranted && canInstallPackages) "完成" else "稍后再说")
+            }
+        },
+    )
+}
+
+@Composable
+private fun PermissionItem(
+    title: String,
+    description: String,
+    granted: Boolean,
+    actionText: String?,
+    onAction: () -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            Text(description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (granted) {
+            GlassPill("已授权", Color(0xFF16A34A))
+        } else if (actionText != null) {
+            GlassButton(actionText, onAction)
+        }
+    }
+}
+
+private fun hasNotificationPermission(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+    return context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+}
+
+private fun openNotificationSettings(context: Context) {
+    runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
     }
 }
 

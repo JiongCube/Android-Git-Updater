@@ -27,6 +27,7 @@ android {
 dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:storage"))
+    implementation(project(":core:download"))
     implementation(project(":core:translate"))
     implementation(project(":ui:theme"))
     implementation(libs.androidx.core.ktx)

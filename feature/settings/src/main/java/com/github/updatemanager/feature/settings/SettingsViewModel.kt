@@ -2,6 +2,10 @@ package com.github.updatemanager.feature.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.github.updatemanager.core.download.CachedDownloadFile
+import com.github.updatemanager.core.download.DownloadManager
+import com.github.updatemanager.core.model.AppLogger
+import com.github.updatemanager.core.model.LogEntry
 import com.github.updatemanager.core.model.MirrorConfig
 import com.github.updatemanager.core.model.MirrorHealth
 import com.github.updatemanager.core.model.MirrorKind
@@ -13,6 +17,8 @@ import com.github.updatemanager.core.network.MirrorRouter
 import com.github.updatemanager.core.network.MirrorSpeedTester
 import com.github.updatemanager.core.storage.AssetRuleRepository
 import com.github.updatemanager.core.storage.BackupManager
+import com.github.updatemanager.core.storage.CachedTranslationItem
+import com.github.updatemanager.core.storage.LogStore
 import com.github.updatemanager.core.storage.ReleaseCacheRepository
 import com.github.updatemanager.core.storage.SecureStore
 import com.github.updatemanager.core.storage.SettingsStore
@@ -42,6 +48,15 @@ data class SettingsUiState(
     val testingMirrors: Boolean = false,
     val mirrorProbeResults: List<MirrorProbeResult> = emptyList(),
     val downloadDirUri: String? = null,
+    val translationCacheCount: Int = 0,
+    val translationCacheItems: List<CachedTranslationItem> = emptyList(),
+    val releaseCacheCount: Int = 0,
+    val releaseCacheBytes: Long = 0L,
+    val downloadHistoryCount: Int = 0,
+    val signatureCount: Int = 0,
+    val downloadFiles: List<CachedDownloadFile> = emptyList(),
+    val logs: List<LogEntry> = emptyList(),
+    val logFileBytes: Long = 0L,
     val backupExport: String? = null,
     val busy: Boolean = false,
     val message: String? = null,
@@ -60,6 +75,8 @@ class SettingsViewModel(
     private val mirrorRouter: MirrorRouter,
     private val backupManager: BackupManager,
     private val db: AppDatabase,
+    private val downloadManager: DownloadManager,
+    private val logStore: LogStore,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(SettingsUiState())
@@ -100,7 +117,13 @@ class SettingsViewModel(
                 _state.update { it.copy(downloadDirUri = uri) }
             }
         }
+        viewModelScope.launch {
+            AppLogger.logs.collect { logs ->
+                _state.update { it.copy(logs = logs) }
+            }
+        }
         refreshSecrets()
+        refreshCacheStats()
     }
 
     private fun refreshSecrets() {
@@ -150,6 +173,7 @@ class SettingsViewModel(
         }
         secureStore.putString(SecureStore.KEY_PAT, value.ifBlank { null })
         refreshSecrets()
+        AppLogger.info("Auth", if (value.isBlank()) "已清除 PAT，恢复匿名访问" else "PAT 已更新并加密保存")
         _state.update { it.copy(message = if (value.isBlank()) "已清除 PAT，将使用匿名访问" else "PAT 已加密保存") }
     }
 
@@ -158,18 +182,21 @@ class SettingsViewModel(
     fun saveAzureKey(key: String) {
         secureStore.putString(SecureStore.KEY_AZURE_KEY, key.trim().ifBlank { null })
         refreshSecrets()
+        AppLogger.info("Translate", if (key.isBlank()) "已清除 Azure Key" else "Azure Key 已更新")
         _state.update { it.copy(message = "Azure Key 已更新") }
     }
 
     fun saveCustomKey(key: String) {
         secureStore.putString(SecureStore.KEY_CUSTOM_API_KEY, key.trim().ifBlank { null })
         refreshSecrets()
+        AppLogger.info("Translate", if (key.isBlank()) "已清除自定义端点 Key" else "自定义端点 Key 已更新")
         _state.update { it.copy(message = "自定义端点 Key 已更新") }
     }
 
     fun saveGoogleKey(key: String) {
         secureStore.putString(SecureStore.KEY_GOOGLE_KEY, key.trim().ifBlank { null })
         refreshSecrets()
+        AppLogger.info("Translate", if (key.isBlank()) "已清除 Google Key" else "Google Key 已更新")
         _state.update { it.copy(message = "Google 翻译 API Key 已更新") }
     }
 
@@ -290,6 +317,17 @@ class SettingsViewModel(
                     officialFirstByKind = officialFirstByKind,
                 )
                 saveMirrors(updated)
+                AppLogger.info(
+                    "Mirror",
+                    "镜像测速完成并自动排序",
+                    MirrorKind.entries.joinToString("；") { kind ->
+                        val list = results.filter { it.kind == kind }.sortedWith(
+                            compareBy<MirrorProbeResult> { if (it.success) 0 else 1 }.thenBy { it.latencyMs ?: Long.MAX_VALUE },
+                        )
+                        val best = list.firstOrNull()
+                        "$kind 最快=${best?.mirrorName ?: "-"}(${best?.latencyMs ?: "失败"}ms)，官方优先=${officialFirstByKind[kind]}"
+                    },
+                )
                 _state.update {
                     it.copy(
                         testingMirrors = false,
@@ -300,6 +338,7 @@ class SettingsViewModel(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
+                AppLogger.error("Mirror", "镜像测速失败", e)
                 _state.update { it.copy(testingMirrors = false, message = "测速失败：${e.message ?: "网络异常"}") }
             }
         }
@@ -314,6 +353,7 @@ class SettingsViewModel(
         viewModelScope.launch {
             _state.update { it.copy(busy = true) }
             val json = runCatching { backupManager.exportJson() }.getOrNull()
+            AppLogger.info("Backup", if (json == null) "导出备份失败" else "已导出 JSON 备份（${json.length} 字符）")
             _state.update {
                 it.copy(
                     busy = false,
@@ -333,6 +373,8 @@ class SettingsViewModel(
         }
         viewModelScope.launch {
             val result = backupManager.importJson(text)
+            AppLogger.info("Backup", "导入 JSON 备份", "${if (result.success) "成功" else "失败"}：${result.message}")
+            refreshCacheStats()
             _state.update { it.copy(message = result.message) }
         }
     }
@@ -344,19 +386,114 @@ class SettingsViewModel(
         }
         viewModelScope.launch {
             val count = runCatching { assetRuleRepo.importObtainium(text) }.getOrElse { -1 }
+            AppLogger.info("Backup", "导入 Obtainium 配置", "识别规则 $count 条")
             _state.update { it.copy(message = if (count < 0) "导入失败：配置格式无法识别" else "已导入 $count 条 Obtainium 规则") }
         }
     }
 
+    // region 缓存管理与日志
+
+    fun refreshCacheStats() {
+        viewModelScope.launch {
+            val tCount = runCatching { translationCache.count() }.getOrDefault(0)
+            val tItems = runCatching { translationCache.recent(50) }.getOrDefault(emptyList())
+            val rCount = runCatching { releaseCache.count() }.getOrDefault(0)
+            val rBytes = runCatching { releaseCache.sizeBytes() }.getOrDefault(0L)
+            val history = runCatching { db.downloadDao().count() }.getOrDefault(0)
+            val signatures = runCatching { db.signatureDao().count() }.getOrDefault(0)
+            val files = runCatching { downloadManager.listCachedFiles() }.getOrDefault(emptyList())
+            val logBytes = runCatching { logStore.fileBytes() }.getOrDefault(0L)
+            _state.update {
+                it.copy(
+                    translationCacheCount = tCount,
+                    translationCacheItems = tItems,
+                    releaseCacheCount = rCount,
+                    releaseCacheBytes = rBytes,
+                    downloadHistoryCount = history,
+                    signatureCount = signatures,
+                    downloadFiles = files,
+                    logFileBytes = logBytes,
+                )
+            }
+        }
+    }
+
+    fun clearReleaseCache() {
+        viewModelScope.launch {
+            runCatching { releaseCache.clear() }
+            AppLogger.info("Cache", "已清空 Release 缓存")
+            refreshCacheStats()
+            _state.update { it.copy(message = "已清空 Release 缓存") }
+        }
+    }
+
+    fun clearTranslationCache() {
+        viewModelScope.launch {
+            runCatching { translationCache.clear() }
+            AppLogger.info("Cache", "已清空译文缓存")
+            refreshCacheStats()
+            _state.update { it.copy(message = "已清空译文缓存，下次翻译将重新联网请求") }
+        }
+    }
+
+    fun deleteTranslationCacheItem(hash: String, language: String) {
+        viewModelScope.launch {
+            runCatching { translationCache.deleteContent(hash, language) }
+            refreshCacheStats()
+            _state.update { it.copy(message = "已删除该条译文缓存") }
+        }
+    }
+
+    fun deleteDownloadFile(path: String) {
+        val deleted = runCatching { downloadManager.deleteCachedFile(path) }.getOrDefault(false)
+        refreshCacheStats()
+        _state.update { it.copy(message = if (deleted) "已删除缓存文件" else "无法删除：文件正在下载或不存在") }
+    }
+
+    fun clearDownloadFiles() {
+        val count = runCatching { downloadManager.clearCachedFiles() }.getOrDefault(0)
+        refreshCacheStats()
+        _state.update { it.copy(message = "已清理 $count 个下载缓存文件") }
+    }
+
+    fun clearDownloadHistory() {
+        viewModelScope.launch {
+            runCatching { db.downloadDao().clear() }
+            AppLogger.info("Cache", "已清空下载历史")
+            refreshCacheStats()
+            _state.update { it.copy(message = "已清空下载历史") }
+        }
+    }
+
+    fun clearSignatures() {
+        viewModelScope.launch {
+            runCatching { db.signatureDao().clear() }
+            AppLogger.warn("Cache", "已清空签名指纹库（签名信任链将重新建立）")
+            refreshCacheStats()
+            _state.update { it.copy(message = "已清空签名指纹库，首次安装会重新记录签名") }
+        }
+    }
+
+    fun clearLogs() {
+        runCatching { logStore.clear() }
+        refreshCacheStats()
+        _state.update { it.copy(message = "日志已清空") }
+    }
+
+    fun exportLogsText(): String = runCatching { logStore.exportText() }.getOrDefault("")
+
+    /** 一键清理缓存：Release 缓存、译文缓存、下载目录文件与下载历史（保留签名指纹库与日志）。 */
     fun clearCaches() {
         viewModelScope.launch {
+            val removedFiles = runCatching { downloadManager.clearCachedFiles() }.getOrDefault(0)
             runCatching {
                 releaseCache.clear()
                 translationCache.clear()
                 db.downloadDao().clear()
-                db.releaseCacheDao().clear()
             }
-            _state.update { it.copy(message = "已清空 Release 缓存、译文缓存与下载历史") }
+            AppLogger.info("Cache", "一键清理缓存完成", "删除下载文件 $removedFiles 个，并清空 Release/译文缓存与下载历史")
+            refreshCacheStats()
+            _state.update { it.copy(message = "已清空 Release 缓存、译文缓存、下载文件与下载历史") }
         }
     }
 

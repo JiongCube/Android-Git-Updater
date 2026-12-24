@@ -74,6 +74,12 @@ interface ReleaseCacheDao {
 
     @Query("SELECT * FROM release_cache")
     suspend fun getAll(): List<ReleaseCacheEntity>
+
+    @Query("SELECT COUNT(*) FROM release_cache")
+    suspend fun count(): Int
+
+    @Query("SELECT COALESCE(SUM(LENGTH(CAST(releasesJson AS BLOB))), 0) FROM release_cache")
+    suspend fun sizeBytes(): Long
 }
 
 @Dao
@@ -89,17 +95,40 @@ interface SignatureDao {
 
     @Query("SELECT * FROM signatures")
     suspend fun getAll(): List<SignatureEntity>
+
+    @Query("SELECT COUNT(*) FROM signatures")
+    suspend fun count(): Int
+
+    @Query("DELETE FROM signatures")
+    suspend fun clear()
 }
+
+data class TranslationTextRow(
+    val text: String,
+    val engine: String,
+)
 
 @Dao
 interface TranslationDao {
-    @Query("SELECT text FROM translation_cache WHERE releaseId = :releaseId AND language = :language AND engine = :engine")
-    suspend fun find(releaseId: Long, language: String, engine: String): String?
+    @Query("SELECT text FROM translation_content_cache WHERE contentHash = :contentHash AND language = :language AND engine = :engine")
+    suspend fun find(contentHash: String, language: String, engine: String): String?
+
+    @Query("SELECT text, engine FROM translation_content_cache WHERE contentHash = :contentHash AND language = :language ORDER BY createdAt DESC LIMIT 1")
+    suspend fun findAny(contentHash: String, language: String): TranslationTextRow?
+
+    @Query("SELECT * FROM translation_content_cache ORDER BY createdAt DESC LIMIT :limit")
+    suspend fun recent(limit: Int): List<TranslationContentEntity>
+
+    @Query("SELECT COUNT(*) FROM translation_content_cache")
+    suspend fun count(): Int
 
     @Upsert
-    suspend fun upsert(entity: TranslationCacheEntity)
+    suspend fun upsert(entity: TranslationContentEntity)
 
-    @Query("DELETE FROM translation_cache")
+    @Query("DELETE FROM translation_content_cache WHERE contentHash = :contentHash AND language = :language")
+    suspend fun deleteContent(contentHash: String, language: String)
+
+    @Query("DELETE FROM translation_content_cache")
     suspend fun clear()
 }
 
@@ -113,6 +142,9 @@ interface DownloadDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: DownloadRecordEntity): Long
+
+    @Query("SELECT COUNT(*) FROM download_history")
+    suspend fun count(): Int
 
     @Query("DELETE FROM download_history")
     suspend fun clear()

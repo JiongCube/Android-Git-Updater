@@ -8,6 +8,7 @@ import com.github.updatemanager.core.apk.ApkScanner
 import com.github.updatemanager.core.download.DownloadCenter
 import com.github.updatemanager.core.download.DownloadRequest
 import com.github.updatemanager.core.download.startDownloadNotification
+import com.github.updatemanager.core.model.AppLogger
 import com.github.updatemanager.core.model.DownloadProgress
 import com.github.updatemanager.core.model.DownloadStatus
 import com.github.updatemanager.core.model.MirrorKind
@@ -127,6 +128,20 @@ class VersionDetailViewModel(
                 }
                 val repoInfo = runCatching { github.getRepo(repo) }.getOrNull()
                 val releases = github.getReleases(repo, forceRefresh)
+                val translatorConfig = settingsStore.translatorOnce()
+                val cachedTranslations = releases
+                    .filter { !it.draft && it.body.isNotBlank() }
+                    .take(30)
+                    .mapNotNull { release ->
+                        translationManager.findCachedTranslation(release.body, translatorConfig)
+                            ?.let { release.id to it }
+                    }
+                    .toMap()
+                AppLogger.info(
+                    "Detail",
+                    "加载版本列表：${repo.fullName}",
+                    "共 ${releases.size} 个 Release，恢复已缓存译文 ${cachedTranslations.size} 条",
+                )
                 _state.update {
                     it.copy(
                         loading = false,
@@ -137,12 +152,14 @@ class VersionDetailViewModel(
                         forksCount = repoInfo?.forksCount ?: 0,
                         repoHtmlUrl = repoInfo?.htmlUrl ?: repo.htmlUrl,
                         releases = releases,
+                        translations = it.translations + cachedTranslations,
                         error = null,
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                AppLogger.error("Detail", "加载版本列表失败：${repo.fullName}", e)
                 _state.update {
                     it.copy(loading = false, refreshing = false, error = e.message ?: "加载版本列表失败")
                 }
@@ -177,14 +194,18 @@ class VersionDetailViewModel(
         viewModelScope.launch {
             _state.update { it.copy(translatingId = release.id, message = null) }
             val config = settingsStore.translatorOnce()
-            val result = translationManager.translateMarkdown(release.id, release.body, config)
+            val result = translationManager.translateMarkdown(sourceText = release.body, config = config)
             result.fold(
                 onSuccess = { translated ->
                     _state.update {
                         it.copy(
                             translatingId = null,
                             translations = it.translations + (release.id to translated),
-                            message = if (translated.cached) "已使用缓存的译文（${translationManager.engineDisplayName(translated.engine)}）" else "翻译完成（${translationManager.engineDisplayName(translated.engine)}）",
+                            message = if (translated.cached) {
+                                "已使用本地缓存译文（${translationManager.engineDisplayName(translated.engine)}），无需联网"
+                            } else {
+                                "翻译完成并已缓存（${translationManager.engineDisplayName(translated.engine)}）"
+                            },
                         )
                     }
                 },

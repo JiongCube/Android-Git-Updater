@@ -3,6 +3,7 @@ package com.github.updatemanager.core.download
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import com.github.updatemanager.core.model.AppLogger
 import com.github.updatemanager.core.model.DownloadProgress
 import com.github.updatemanager.core.model.DownloadStatus
 import kotlinx.coroutines.CancellationException
@@ -73,8 +74,12 @@ class DownloadManager(
     }
 
     fun enqueue(request: DownloadRequest): Boolean {
-        if (request.urls.isEmpty()) return false
+        if (request.urls.isEmpty()) {
+            AppLogger.warn("Download", "无法开始下载：没有可用地址", request.assetName)
+            return false
+        }
         requests[request.taskId] = request
+        AppLogger.info("Download", "加入下载队列：${request.assetName}", "repo=${request.repoFullName}, 候选地址 ${request.urls.size} 个")
         val existing = jobs[request.taskId]
         if (existing?.isActive == true) return false
         _tasks.update { current ->
@@ -92,6 +97,7 @@ class DownloadManager(
     }
 
     fun pause(taskId: String) {
+        AppLogger.info("Download", "暂停下载", "taskId=$taskId")
         jobs[taskId]?.cancel()
         jobs.remove(taskId)
         _tasks.update { current ->
@@ -104,6 +110,7 @@ class DownloadManager(
         val request = requests[taskId] ?: return false
         if (jobs[taskId]?.isActive == true) return false
         if (_tasks.value[taskId]?.status == DownloadStatus.COMPLETED) return false
+        AppLogger.info("Download", "继续下载：${request.assetName}", "taskId=$taskId")
         _tasks.update { current ->
             val old = current[taskId] ?: return@update current
             current + (taskId to old.copy(status = DownloadStatus.QUEUED, error = null))
@@ -114,6 +121,7 @@ class DownloadManager(
     }
 
     fun cancel(taskId: String) {
+        AppLogger.info("Download", "取消下载", "taskId=$taskId")
         jobs.remove(taskId)?.cancel()
         val request = requests.remove(taskId)
         if (request != null && _tasks.value[taskId]?.status != DownloadStatus.COMPLETED) {
@@ -155,10 +163,12 @@ class DownloadManager(
             currentCoroutineContext().ensureActive()
             try {
                 update(taskId) { it.copy(status = DownloadStatus.RUNNING, error = null) }
+                AppLogger.debug("Download", "开始连接下载地址", url.take(160))
                 downloadFromUrl(taskId, url, partFile(request), targetFile(request))
                 verifyShaIfNeeded(request, targetFile(request), taskId)
                 val file = targetFile(request)
                 val exportedPath = exportToUserDirectory(request.assetName, file)
+                AppLogger.info("Download", "下载完成：${request.assetName}", "大小=${file.length()}B, 保存位置=$exportedPath")
                 _completed.update { it + (taskId to file.absolutePath) }
                 update(taskId) {
                     it.copy(
@@ -177,6 +187,7 @@ class DownloadManager(
                 throw e
             } catch (e: Exception) {
                 lastError = e.message ?: e.javaClass.simpleName
+                AppLogger.warn("Download", "下载地址失败，尝试下一个", "$url -> $lastError")
                 // 如果服务端不支持 Range 或校验失败，清掉半成品，下一个镜像从头开始
                 if (e is RangeNotSupportedException || e is ChecksumMismatchException) {
                     partFile(request).delete()
@@ -185,6 +196,7 @@ class DownloadManager(
             }
         }
         jobs.remove(taskId)
+        AppLogger.error("Download", "下载失败：${request.assetName}", lastError ?: "未知错误")
         update(taskId) {
             it.copy(
                 status = DownloadStatus.FAILED,
@@ -273,6 +285,71 @@ class DownloadManager(
         }
     }
 
+    /** 列出应用下载目录中的文件（含未完成的 .part），供设置页缓存管理展示与清理。 */
+    fun listCachedFiles(): List<CachedDownloadFile> {
+        val dir = downloadDir()
+        return dir.listFiles()
+            ?.filter { it.isFile }
+            ?.map {
+                CachedDownloadFile(
+                    name = it.name,
+                    path = it.absolutePath,
+                    sizeBytes = it.length(),
+                    lastModified = it.lastModified(),
+                    isPartial = it.name.endsWith(".part"),
+                )
+            }
+            ?.sortedByDescending { it.lastModified }
+            ?: emptyList()
+    }
+
+    /** 删除单个已缓存文件；若文件属于进行中的任务则拒绝。 */
+    fun deleteCachedFile(path: String): Boolean {
+        if (isActivePath(path)) return false
+        val dir = downloadDir()
+        val file = File(path)
+        if (file.parentFile?.absolutePath != dir.absolutePath) return false
+        val deleted = runCatching { file.delete() }.getOrDefault(false)
+        if (deleted) {
+            dropTasksForMissingFiles()
+            AppLogger.info("Download", "已删除缓存文件", file.name)
+        }
+        return deleted
+    }
+
+    /** 清理下载目录中所有非活跃文件，返回删除数量。 */
+    fun clearCachedFiles(): Int {
+        val dir = downloadDir()
+        val candidates = dir.listFiles()?.filter { it.isFile && !isActivePath(it.absolutePath) } ?: return 0
+        var count = 0
+        candidates.forEach { file ->
+            if (runCatching { file.delete() }.getOrDefault(false)) count++
+        }
+        dropTasksForMissingFiles()
+        AppLogger.info("Download", "清理下载缓存", "删除 $count 个文件")
+        return count
+    }
+
+    private fun isActivePath(path: String): Boolean {
+        val active = _tasks.value.values.filter {
+            it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.RUNNING ||
+                it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.VERIFYING
+        }
+        return active.any { task ->
+            val prefix = safeKey(task.taskId)
+            File(path).name.startsWith(prefix)
+        }
+    }
+
+    private fun dropTasksForMissingFiles() {
+        _tasks.update { current ->
+            current.filterValues { it.filePath == null || File(it.filePath).exists() }
+        }
+        _completed.update { current ->
+            current.filterValues { path -> File(path).exists() }
+        }
+    }
+
     /**
      * 完成后的文件会额外复制到用户通过系统目录选择器指定的目录（SAF），
      * 这样用户能在文件管理器中直接看到下载产物；安装仍使用应用内部路径，不受影响。
@@ -281,6 +358,7 @@ class DownloadManager(
         val tree = exportDirectoryUri
         if (tree.isNullOrBlank()) return internalFile.absolutePath
         return runCatching { copyToTree(Uri.parse(tree), assetName, internalFile) }
+            .onFailure { AppLogger.warn("Download", "导出到自定义目录失败，保留应用目录文件", it.message) }
             .getOrElse { "导出到自定义目录失败，已保存在应用目录：${internalFile.absolutePath}" }
     }
 
@@ -340,3 +418,12 @@ class DownloadManager(
         private const val EMIT_INTERVAL_MS = 200L
     }
 }
+
+/** 下载目录中的缓存文件信息。 */
+data class CachedDownloadFile(
+    val name: String,
+    val path: String,
+    val sizeBytes: Long,
+    val lastModified: Long,
+    val isPartial: Boolean,
+)

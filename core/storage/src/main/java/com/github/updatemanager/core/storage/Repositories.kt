@@ -19,7 +19,7 @@ import com.github.updatemanager.core.storage.db.DownloadRecordEntity
 import com.github.updatemanager.core.storage.db.FavoriteRepoEntity
 import com.github.updatemanager.core.storage.db.ReleaseCacheEntity
 import com.github.updatemanager.core.storage.db.SignatureEntity
-import com.github.updatemanager.core.storage.db.TranslationCacheEntity
+import com.github.updatemanager.core.storage.db.TranslationContentEntity
 import com.github.updatemanager.core.storage.db.WatchedRepoEntity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -150,6 +150,10 @@ class ReleaseCacheRepository(
         )
     }
 
+    suspend fun count(): Int = dao.count()
+
+    suspend fun sizeBytes(): Long = dao.sizeBytes()
+
     suspend fun clear() = dao.clear()
 }
 
@@ -195,17 +199,73 @@ class SignatureRepository(
     }
 
     suspend fun forget(packageName: String) = dao.deleteByPackage(packageName)
+
+    suspend fun count(): Int = dao.count()
+
+    /** 清空全部签名指纹记录（会重置「首次见到即信任」的信任链，请谨慎使用）。 */
+    suspend fun clearAll() = dao.clear()
 }
 
-class TranslationCacheRepository(private val db: AppDatabase) {
+data class CachedTranslation(
+    val text: String,
+    val engine: String,
+)
+
+data class CachedTranslationItem(
+    val contentHash: String,
+    val language: String,
+    val engine: String,
+    val text: String,
+    val preview: String,
+    val sourceLength: Int,
+    val createdAt: Long,
+)
+
+/**
+ * 译文缓存以「原文内容哈希 + 目标语言 + 引擎」为键：
+ * 相同内容再次出现（甚至换了一个仓库 / Release）时可直接复用，无需联网也不消耗翻译额度。
+ */
+class TranslationCacheRepository(
+    private val db: AppDatabase,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+) {
     private val dao = db.translationDao()
 
-    suspend fun get(releaseId: Long, language: String, engine: String): String? =
-        dao.find(releaseId, language, engine)
+    suspend fun get(contentHash: String, language: String, engine: String): String? =
+        dao.find(contentHash, language, engine)
 
-    suspend fun put(releaseId: Long, language: String, engine: String, text: String) {
-        dao.upsert(TranslationCacheEntity(releaseId, language, engine, text, System.currentTimeMillis()))
+    suspend fun getAny(contentHash: String, language: String): CachedTranslation? =
+        dao.findAny(contentHash, language)?.let { CachedTranslation(it.text, it.engine) }
+
+    suspend fun put(
+        contentHash: String,
+        language: String,
+        engine: String,
+        text: String,
+        preview: String = "",
+        sourceLength: Int = 0,
+    ) {
+        dao.upsert(
+            TranslationContentEntity(
+                contentHash = contentHash,
+                language = language,
+                engine = engine,
+                text = text,
+                preview = preview.take(80),
+                sourceLength = sourceLength,
+                createdAt = clock(),
+            ),
+        )
     }
+
+    suspend fun recent(limit: Int = 50): List<CachedTranslationItem> =
+        dao.recent(limit).map {
+            CachedTranslationItem(it.contentHash, it.language, it.engine, it.text, it.preview, it.sourceLength, it.createdAt)
+        }
+
+    suspend fun count(): Int = dao.count()
+
+    suspend fun deleteContent(contentHash: String, language: String) = dao.deleteContent(contentHash, language)
 
     suspend fun clear() = dao.clear()
 }
@@ -229,6 +289,8 @@ class DownloadHistoryRepository(private val db: AppDatabase) {
             )
         }
     }
+
+    suspend fun count(): Int = dao.count()
 
     suspend fun record(record: DownloadRecord): Long = dao.insert(
         DownloadRecordEntity(

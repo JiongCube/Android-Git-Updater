@@ -1,5 +1,6 @@
 package com.github.updatemanager.core.network
 
+import com.github.updatemanager.core.model.AppLogger
 import com.github.updatemanager.core.model.ContributorInfo
 import com.github.updatemanager.core.model.ForkInfo
 import com.github.updatemanager.core.model.GitHubUser
@@ -60,11 +61,13 @@ class DefaultGithubRepository(
     override suspend fun getReleases(ref: RepoRef, forceRefresh: Boolean): List<ReleaseInfo> {
         val cached = cacheStore?.getCachedReleases(ref.fullName)
         if (!forceRefresh && cached != null && clock() - cached.fetchedAt < CACHE_TTL_MS) {
+            AppLogger.debug("Github", "使用本地 Release 缓存（TTL 内）", "${ref.fullName}，${cached.releases.size} 条")
             return cached.releases
         }
         return try {
             val first = fetchReleasesPage(ref, 1, cached?.etag)
             if (first.notModified) {
+                AppLogger.info("Github", "Release 未变化（ETag / 304）", "${ref.fullName}，复用缓存 ${cached?.releases?.size ?: 0} 条")
                 cached?.releases ?: emptyList()
             } else {
                 val all = first.items.toMutableList()
@@ -77,13 +80,19 @@ class DefaultGithubRepository(
                     page++
                 }
                 cacheStore?.putCachedReleases(ref.fullName, first.etag, all)
+                AppLogger.info("Github", "拉取 Releases 成功", "${ref.fullName}，共 ${all.size} 条")
                 all
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             // 网络失败时降级为缓存内容（离线可看更新日志）
-            if (cached != null) cached.releases else throw mapThrowable(e)
+            if (cached != null) {
+                AppLogger.warn("Github", "网络失败，降级使用 Release 缓存", "${ref.fullName}：${e.message}")
+                cached.releases
+            } else {
+                throw mapThrowable(e)
+            }
         }
     }
 
@@ -163,7 +172,9 @@ class DefaultGithubRepository(
                 lastError = mapped
             }
         }
-        throw lastError ?: GithubException(-1, "没有可用的 GitHub API 地址")
+        val error = lastError ?: GithubException(-1, "没有可用的 GitHub API 地址")
+        AppLogger.error("Github", "请求失败（全部端点）", "$path -> ${error.message}")
+        throw error
     }
 
     private suspend fun <T> request(path: String, block: suspend (String) -> T): T {
@@ -192,7 +203,9 @@ class DefaultGithubRepository(
                 lastError = mapped
             }
         }
-        throw lastError ?: GithubException(-1, "没有可用的 GitHub API 地址")
+        val error = lastError ?: GithubException(-1, "没有可用的 GitHub API 地址")
+        AppLogger.error("Github", "请求失败（全部端点）", "$path -> ${error.message}")
+        throw error
     }
 
     private fun buildHttpError(code: Int, headers: Headers?, errorBody: String?): GithubException {

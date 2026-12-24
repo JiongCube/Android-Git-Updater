@@ -58,6 +58,19 @@ data class TranslationCacheEntity(
 )
 
 @Serializable
+@Entity(tableName = "translation_content_cache", primaryKeys = ["contentHash", "language", "engine"])
+data class TranslationContentEntity(
+    /** 原文（规范化后）的 SHA-256，相同原文在不同仓库/版本之间共享译文缓存。 */
+    val contentHash: String,
+    val language: String,
+    val engine: String,
+    val text: String,
+    val preview: String = "",
+    val sourceLength: Int = 0,
+    val createdAt: Long = 0L,
+)
+
+@Serializable
 @Entity(tableName = "download_history")
 data class DownloadRecordEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
