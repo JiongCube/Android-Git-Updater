@@ -19,6 +19,7 @@ import com.github.updatemanager.core.storage.db.DownloadRecordEntity
 import com.github.updatemanager.core.storage.db.FavoriteRepoEntity
 import com.github.updatemanager.core.storage.db.ReleaseCacheEntity
 import com.github.updatemanager.core.storage.db.SignatureEntity
+import com.github.updatemanager.core.storage.db.SkippedVersionEntity
 import com.github.updatemanager.core.storage.db.TranslationContentEntity
 import com.github.updatemanager.core.storage.db.WatchedRepoEntity
 import kotlinx.coroutines.flow.Flow
@@ -394,4 +395,27 @@ class AssetRuleRepository(private val db: AppDatabase) {
         assetPattern = assetPattern,
         excludePattern = excludePattern,
     )
+}
+
+/** 每个应用在对应仓库下被「跳过此版本」的 Release tag；后续新版本仍会正常提醒。 */
+class SkippedVersionRepository(
+    private val db: AppDatabase,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+) {
+    private val dao = db.skippedDao()
+
+    suspend fun get(packageName: String, repoFullName: String): SkippedVersionEntity? =
+        dao.find(packageName, repoFullName)
+
+    suspend fun getAll(): List<SkippedVersionEntity> = dao.getAll()
+
+    suspend fun skip(packageName: String, repoFullName: String, tagName: String, versionName: String?) {
+        dao.upsert(SkippedVersionEntity(packageName, repoFullName, tagName, versionName, clock()))
+    }
+
+    suspend fun clear(packageName: String) = dao.deleteByPackage(packageName)
+
+    suspend fun clearForRepo(repoFullName: String) = dao.deleteByRepo(repoFullName)
+
+    suspend fun clearAll() = dao.clear()
 }

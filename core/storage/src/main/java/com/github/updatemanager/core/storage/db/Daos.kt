@@ -188,3 +188,24 @@ interface AssetRuleDao {
     @Query("DELETE FROM asset_rules")
     suspend fun clear()
 }
+
+@Dao
+interface SkippedDao {
+    @Query("SELECT * FROM skipped_versions WHERE packageName = :packageName AND repoFullName = :repoFullName")
+    suspend fun find(packageName: String, repoFullName: String): SkippedVersionEntity?
+
+    @Query("SELECT * FROM skipped_versions")
+    suspend fun getAll(): List<SkippedVersionEntity>
+
+    @Upsert
+    suspend fun upsert(entity: SkippedVersionEntity)
+
+    @Query("DELETE FROM skipped_versions WHERE packageName = :packageName")
+    suspend fun deleteByPackage(packageName: String)
+
+    @Query("DELETE FROM skipped_versions WHERE repoFullName = :repoFullName")
+    suspend fun deleteByRepo(repoFullName: String)
+
+    @Query("DELETE FROM skipped_versions")
+    suspend fun clear()
+}

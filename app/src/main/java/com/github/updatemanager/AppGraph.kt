@@ -20,6 +20,7 @@ import com.github.updatemanager.core.storage.ReleaseCacheRepository
 import com.github.updatemanager.core.storage.SecureStore
 import com.github.updatemanager.core.storage.SettingsStore
 import com.github.updatemanager.core.storage.SignatureRepository
+import com.github.updatemanager.core.storage.SkippedVersionRepository
 import com.github.updatemanager.core.storage.TranslationCacheRepository
 import com.github.updatemanager.core.storage.WatchRepository
 import com.github.updatemanager.core.storage.db.AppDatabase
@@ -29,7 +30,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import com.github.updatemanager.work.UpdateCheckScheduler
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -57,6 +60,7 @@ class AppGraph(context: Context) {
 
     val watchRepo = WatchRepository(database)
     val signatureRepo = SignatureRepository(database)
+    val skippedRepo = SkippedVersionRepository(database)
     val assetRuleRepo = AssetRuleRepository(database)
     val favoriteRepo = FavoriteRepository(database)
     val translationCache = TranslationCacheRepository(database)
@@ -81,6 +85,7 @@ class AppGraph(context: Context) {
             .build(),
     )
     val installHelper = InstallHelper(appContext, "${appContext.packageName}.fileprovider")
+    private val updateCheckScheduler = UpdateCheckScheduler(appContext)
 
     init {
         DownloadCenter.init(downloadManager, installHelper)
@@ -91,6 +96,15 @@ class AppGraph(context: Context) {
         // 自定义下载目录变化时同步到下载器
         appScope.launch {
             settingsStore.downloadDirUri.collectLatest { downloadManager.updateExportDirectory(it) }
+        }
+        // 后台定时检查：开关/间隔变化时重新调度 WorkManager 唯一周期任务
+        appScope.launch {
+            combine(
+                settingsStore.backgroundCheckEnabled,
+                settingsStore.autoCheckHours,
+            ) { enabled, hours -> enabled to hours }.collectLatest { (enabled, hours) ->
+                updateCheckScheduler.schedule(hours, enabled)
+            }
         }
     }
 }

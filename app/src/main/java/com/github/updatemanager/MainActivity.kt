@@ -60,6 +60,7 @@ private fun AppNavHost(graph: AppGraph) {
                             github = graph.github,
                             signatureRepo = graph.signatureRepo,
                             assetRuleRepo = graph.assetRuleRepo,
+                            skippedRepo = graph.skippedRepo,
                         )
                     }
                 },

@@ -94,6 +94,11 @@ fun SettingsRoute(viewModel: SettingsViewModel, onBack: () -> Unit) {
     var showTranslationCache by remember { mutableStateOf(false) }
     var showDownloadFiles by remember { mutableStateOf(false) }
     var showLogs by remember { mutableStateOf(false) }
+    var showAddRule by remember { mutableStateOf(false) }
+    var ruleLabel by remember { mutableStateOf("") }
+    var ruleRepoPattern by remember { mutableStateOf(".*") }
+    var ruleAssetPattern by remember { mutableStateOf("") }
+    var ruleExcludePattern by remember { mutableStateOf("") }
     val lifecycleOwner = LocalLifecycleOwner.current
     val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         notificationsGranted = granted
@@ -181,6 +186,19 @@ fun SettingsRoute(viewModel: SettingsViewModel, onBack: () -> Unit) {
                     )
                 }
                 item(key = "mirror") { MirrorSection(state, viewModel) }
+                item(key = "rules") {
+                    RulesSection(
+                        state = state,
+                        onAddClick = {
+                            ruleLabel = ""
+                            ruleRepoPattern = ".*"
+                            ruleAssetPattern = ""
+                            ruleExcludePattern = ""
+                            showAddRule = true
+                        },
+                        onDelete = viewModel::deleteAssetRule,
+                    )
+                }
                 item(key = "translate") { TranslateSection(state, viewModel) }
                 item(key = "strategy") { StrategySection(state, viewModel) }
                 item(key = "storage") {
@@ -432,6 +450,37 @@ fun SettingsRoute(viewModel: SettingsViewModel, onBack: () -> Unit) {
                 }) { Text("复制全部") }
             },
             dismissButton = { TextButton(onClick = { showLogs = false }) { Text("关闭") } },
+        )
+    }
+    if (showAddRule) {
+        AlertDialog(
+            onDismissRequest = { showAddRule = false },
+            title = { Text("添加 Asset 匹配规则") },
+            text = {
+                Column {
+                    Text(
+                        "匹配顺序：仓库正则命中后，按资产文件名正则筛选并排除；留空的文件名正则使用默认 .apk 匹配。优先级高于内置打分。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    GlassTextField(ruleLabel, { ruleLabel = it }, "规则名称（如 MyApp arm64）", Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(6.dp))
+                    GlassTextField(ruleRepoPattern, { ruleRepoPattern = it }, "仓库正则，如 ^owner/myapp$（默认 .*）", Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(6.dp))
+                    GlassTextField(ruleAssetPattern, { ruleAssetPattern = it }, "资产文件名正则，如 .*arm64.*\\.apk$", Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(6.dp))
+                    GlassTextField(ruleExcludePattern, { ruleExcludePattern = it }, "排除正则（可留空）", Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (viewModel.saveAssetRule(ruleLabel, ruleRepoPattern, ruleAssetPattern, ruleExcludePattern)) {
+                        showAddRule = false
+                    }
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { showAddRule = false }) { Text("取消") } },
         )
     }
 }
@@ -713,7 +762,7 @@ private fun TranslateSection(state: SettingsUiState, viewModel: SettingsViewMode
 @Composable
 private fun StrategySection(state: SettingsUiState, viewModel: SettingsViewModel) {
     GlassCard {
-        SectionTitle("检查与通知", "后续接入 WorkManager / 桌面小组件（P2–P3）")
+        SectionTitle("检查与通知", "后台定时检查（WorkManager）+ 更新通知；桌面小组件留待后续")
         Spacer(Modifier.height(8.dp))
         SettingSwitchRow(
             title = "新绑定应用默认包含预发布版本",
@@ -721,6 +770,72 @@ private fun StrategySection(state: SettingsUiState, viewModel: SettingsViewModel
             checked = state.includePrereleaseDefault,
             onCheckedChange = viewModel::setIncludePrereleaseDefault,
         )
+        Spacer(Modifier.height(4.dp))
+        SettingSwitchRow(
+            title = "后台定时检查更新",
+            subtitle = "联网时轻量拉取已绑定仓库的 Releases，发现可更新应用发送通知；受 Android 16 配额与 OriginOS 自启动/省电策略影响可能延后",
+            checked = state.backgroundCheckEnabled,
+            onCheckedChange = viewModel::setBackgroundCheckEnabled,
+        )
+        if (state.backgroundCheckEnabled) {
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(1, 3, 6, 12, 24).forEach { hours ->
+                    ChoiceChip(
+                        text = "每 ${hours} 小时",
+                        selected = state.autoCheckHours == hours,
+                        onClick = { viewModel.setAutoCheckHours(hours) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "通知需要「通知权限」（首页权限引导或上方权限区块可开启）；已跳过的版本不会重复提醒。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RulesSection(
+    state: SettingsUiState,
+    onAddClick: () -> Unit,
+    onDelete: (String) -> Unit,
+) {
+    GlassCard {
+        SectionTitle("Asset 匹配规则", "决定每个 Release 的多个发布产物里哪一个被当作主 APK；自定义规则优先于默认打分，Obtainium 导入的规则也在这里管理")
+        Spacer(Modifier.height(8.dp))
+        if (state.rules.isEmpty()) {
+            Text(
+                "暂无规则：默认按 .apk 后缀 + 包名/仓库名相关度 + arm64/universal 关键词打分。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            state.rules.forEach { rule ->
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(rule.label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+                        Text(
+                            "仓库 ${rule.repoPattern} · 文件 ${rule.assetPattern.ifBlank { "(默认 .apk)" }}" +
+                                if (rule.excludePattern.isNotBlank()) " · 排除 ${rule.excludePattern}" else "",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    GlassTextButton("删除", { onDelete(rule.id) })
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        GlassButton("添加规则", onAddClick, primary = false)
     }
 }
 
@@ -876,6 +991,7 @@ private fun StorageSection(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+
 }
 
 @Composable
@@ -966,6 +1082,12 @@ private fun CacheSection(
             summary = "${state.signatureCount} 条 · 用于比对下载 APK 的签名一致性",
             onClear = viewModel::clearSignatures,
             clearEnabled = state.signatureCount > 0,
+        )
+        CacheRow(
+            title = "已跳过版本",
+            summary = "${state.skippedCount} 条 · 每个应用忽略的 Release tag（新版本仍会提醒）",
+            onClear = viewModel::clearSkippedVersions,
+            clearEnabled = state.skippedCount > 0,
         )
         CacheRow(
             title = "日志",

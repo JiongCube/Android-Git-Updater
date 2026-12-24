@@ -12,8 +12,8 @@ android {
         applicationId = "com.github.updatemanager"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.4.0-p3"
+        versionCode = 5
+        versionName = "0.5.0-p4"
     }
 
     buildTypes {
@@ -57,6 +57,7 @@ dependencies {
     implementation(project(":feature:settings"))
 
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.okhttp)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)

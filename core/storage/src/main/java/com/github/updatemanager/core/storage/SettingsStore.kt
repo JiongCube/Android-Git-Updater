@@ -34,6 +34,7 @@ class SettingsStore(private val context: Context) {
         val INCLUDE_PRERELEASE = booleanPreferencesKey("include_prerelease_default")
         val AUTO_CHECK_HOURS = intPreferencesKey("auto_check_hours")
         val DOWNLOAD_DIR = stringPreferencesKey("download_dir_uri")
+        val BG_CHECK = booleanPreferencesKey("background_check_enabled")
     }
 
     val themeConfig: Flow<ThemeConfig> = context.settingsDataStore.data.map { prefs ->
@@ -62,6 +63,10 @@ class SettingsStore(private val context: Context) {
         prefs[Keys.AUTO_CHECK_HOURS] ?: 6
     }
 
+    val backgroundCheckEnabled: Flow<Boolean> = context.settingsDataStore.data.map { prefs ->
+        prefs[Keys.BG_CHECK] ?: true
+    }
+
     /** 自定义下载目录（SAF 树 URI 字符串）；null 表示使用默认的应用专属目录。 */
     val downloadDirUri: Flow<String?> = context.settingsDataStore.data.map { prefs ->
         prefs[Keys.DOWNLOAD_DIR]
@@ -85,6 +90,10 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setAutoCheckHours(hours: Int) {
         context.settingsDataStore.edit { prefs -> prefs[Keys.AUTO_CHECK_HOURS] = hours.coerceIn(1, 168) }
+    }
+
+    suspend fun setBackgroundCheckEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.BG_CHECK] = enabled }
     }
 
     suspend fun setDownloadDirUri(uri: String?) {

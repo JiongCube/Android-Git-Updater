@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.github.updatemanager.core.download.CachedDownloadFile
 import com.github.updatemanager.core.download.DownloadManager
 import com.github.updatemanager.core.model.AppLogger
+import com.github.updatemanager.core.model.AssetRule
 import com.github.updatemanager.core.model.LogEntry
 import com.github.updatemanager.core.model.MirrorConfig
 import com.github.updatemanager.core.model.MirrorHealth
@@ -36,6 +37,9 @@ data class SettingsUiState(
     val mirrorSettings: MirrorSettings = MirrorSettings(),
     val translator: TranslatorConfig = TranslatorConfig(),
     val includePrereleaseDefault: Boolean = false,
+    val backgroundCheckEnabled: Boolean = true,
+    val autoCheckHours: Int = 6,
+    val rules: List<AssetRule> = emptyList(),
     val hasPat: Boolean = false,
     val patHint: String = "",
     val hasAzureKey: Boolean = false,
@@ -54,6 +58,7 @@ data class SettingsUiState(
     val releaseCacheBytes: Long = 0L,
     val downloadHistoryCount: Int = 0,
     val signatureCount: Int = 0,
+    val skippedCount: Int = 0,
     val downloadFiles: List<CachedDownloadFile> = emptyList(),
     val logs: List<LogEntry> = emptyList(),
     val logFileBytes: Long = 0L,
@@ -120,6 +125,21 @@ class SettingsViewModel(
         viewModelScope.launch {
             AppLogger.logs.collect { logs ->
                 _state.update { it.copy(logs = logs) }
+            }
+        }
+        viewModelScope.launch {
+            settingsStore.backgroundCheckEnabled.collect { enabled ->
+                _state.update { it.copy(backgroundCheckEnabled = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            settingsStore.autoCheckHours.collect { hours ->
+                _state.update { it.copy(autoCheckHours = hours) }
+            }
+        }
+        viewModelScope.launch {
+            assetRuleRepo.observeRules().collect { rules ->
+                _state.update { it.copy(rules = rules) }
             }
         }
         refreshSecrets()
@@ -220,6 +240,62 @@ class SettingsViewModel(
     fun setIncludePrereleaseDefault(enabled: Boolean) {
         viewModelScope.launch {
             settingsStore.setIncludePrereleaseDefault(enabled)
+        }
+    }
+
+    fun setBackgroundCheckEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setBackgroundCheckEnabled(enabled)
+            AppLogger.info("Settings", if (enabled) "已开启后台定时检查" else "已关闭后台定时检查")
+        }
+    }
+
+    fun setAutoCheckHours(hours: Int) {
+        viewModelScope.launch {
+            settingsStore.setAutoCheckHours(hours)
+            AppLogger.info("Settings", "后台检查间隔调整为 ${hours.coerceIn(1, 168)} 小时")
+        }
+    }
+
+    // endregion
+
+    // region Asset 匹配规则
+
+    /** 校验并保存一条自定义 Asset 匹配规则；正则无效时提示并返回 false。 */
+    fun saveAssetRule(label: String, repoPattern: String, assetPattern: String, excludePattern: String): Boolean {
+        val repoP = repoPattern.trim().ifBlank { ".*" }
+        val assetP = assetPattern.trim()
+        val excludeP = excludePattern.trim()
+        val valid = runCatching {
+            Regex(repoP)
+            if (assetP.isNotBlank()) Regex(assetP)
+            if (excludeP.isNotBlank()) Regex(excludeP)
+        }.isSuccess
+        if (!valid) {
+            _state.update { it.copy(message = "正则表达式无效，请检查仓库/文件名/排除正则") }
+            return false
+        }
+        viewModelScope.launch {
+            assetRuleRepo.save(
+                AssetRule(
+                    id = "",
+                    label = label.trim().ifBlank { "自定义规则" },
+                    repoPattern = repoP,
+                    assetPattern = assetP,
+                    excludePattern = excludeP,
+                ),
+            )
+            AppLogger.info("Settings", "新增 Asset 匹配规则", "repo=$repoP, asset=${assetP.ifBlank { "默认 .apk" }}")
+            _state.update { it.copy(message = "已保存 Asset 匹配规则") }
+        }
+        return true
+    }
+
+    fun deleteAssetRule(id: String) {
+        viewModelScope.launch {
+            runCatching { assetRuleRepo.delete(id) }
+            AppLogger.info("Settings", "删除 Asset 匹配规则", "id=$id")
+            _state.update { it.copy(message = "已删除规则") }
         }
     }
 
@@ -401,6 +477,7 @@ class SettingsViewModel(
             val rBytes = runCatching { releaseCache.sizeBytes() }.getOrDefault(0L)
             val history = runCatching { db.downloadDao().count() }.getOrDefault(0)
             val signatures = runCatching { db.signatureDao().count() }.getOrDefault(0)
+            val skippedCount = runCatching { db.skippedDao().getAll().size }.getOrDefault(0)
             val files = runCatching { downloadManager.listCachedFiles() }.getOrDefault(emptyList())
             val logBytes = runCatching { logStore.fileBytes() }.getOrDefault(0L)
             _state.update {
@@ -411,6 +488,7 @@ class SettingsViewModel(
                     releaseCacheBytes = rBytes,
                     downloadHistoryCount = history,
                     signatureCount = signatures,
+                    skippedCount = skippedCount,
                     downloadFiles = files,
                     logFileBytes = logBytes,
                 )
@@ -471,6 +549,15 @@ class SettingsViewModel(
             AppLogger.warn("Cache", "已清空签名指纹库（签名信任链将重新建立）")
             refreshCacheStats()
             _state.update { it.copy(message = "已清空签名指纹库，首次安装会重新记录签名") }
+        }
+    }
+
+    fun clearSkippedVersions() {
+        viewModelScope.launch {
+            runCatching { db.skippedDao().clear() }
+            AppLogger.info("Cache", "已清空跳过版本记录")
+            refreshCacheStats()
+            _state.update { it.copy(message = "已清空跳过版本记录，下次检查会重新提示这些版本") }
         }
     }
 

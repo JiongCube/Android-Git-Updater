@@ -95,6 +95,16 @@ data class FavoriteRepoEntity(
 )
 
 @Serializable
+@Entity(tableName = "skipped_versions", primaryKeys = ["packageName", "repoFullName"])
+data class SkippedVersionEntity(
+    val packageName: String,
+    val repoFullName: String,
+    val tagName: String,
+    val versionName: String? = null,
+    val skippedAt: Long = 0L,
+)
+
+@Serializable
 @Entity(tableName = "asset_rules")
 data class AssetRuleEntity(
     @PrimaryKey val id: String,
