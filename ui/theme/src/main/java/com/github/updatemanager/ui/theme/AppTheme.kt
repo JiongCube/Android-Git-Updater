@@ -69,41 +69,42 @@ object AppThemeTokens {
 }
 
 /**
- * 根据 ThemeConfig 生成 Haze 材质样式：
- * - opacity 控制玻璃底色强度（保证正文可读性下限）；
- * - blurRadius 控制实时模糊半径（REDUCED 档封顶 16dp）；
- * - highlightStrength / dispersion 映射到高光 tint 与噪声颗粒；
+ * 根据 ThemeConfig 生成 Haze 材质样式（液态玻璃质感增强版）：
+ * - opacity 控制玻璃底色 tint 强度（可读性下限约 30%，预设 42%–56% 更通透）；
+ * - accentColor 注入一层低透明度强调色 tint，让玻璃带环境色而非死白；
+ * - blurRadius 控制实时模糊半径（REDUCED 封顶 16dp，SCRIM 为 0）；
+ * - highlightStrength → 白色高光 tint 强度，dispersion → 噪声颗粒；
  * - fallbackTint 用于 API < 31 或关闭模糊时的半透明回退。
  */
 fun glassHazeStyle(config: ThemeConfig, tier: ResolvedGlassTier = GlassTierResolver.resolve(config)): HazeStyle {
     val dark = config.darkTheme
-    val surfaceBase = if (dark) Color(0xFF111827) else Color(0xFFF8FBFF)
-    val tintAlpha = config.opacity.coerceIn(0.35f, 0.95f)
-    val sheenAlpha = (0.05f + 0.12f * config.highlightStrength).coerceIn(0f, 0.2f)
+    val surfaceBase = if (dark) Color(0xFF101A2E) else Color(0xFFF6FAFF)
+    val tintAlpha = config.opacity.coerceIn(0.30f, 0.95f)
+    val accentAlpha = (0.04f + 0.12f * config.refraction).coerceIn(0f, 0.18f)
+    val sheenAlpha = (0.06f + 0.14f * config.highlightStrength).coerceIn(0f, 0.22f)
     val blur = when (tier) {
         ResolvedGlassTier.FULL -> config.blurRadius
         ResolvedGlassTier.REDUCED -> config.blurRadius.coerceAtMost(16f)
         ResolvedGlassTier.SCRIM -> 0f
     }
-    val noise = (0.03f + 0.2f * config.dispersion).coerceIn(0f, 0.26f)
+    val noise = (0.04f + 0.24f * config.dispersion).coerceIn(0f, 0.30f)
     val tints = buildList {
         add(HazeTint(surfaceBase.copy(alpha = tintAlpha)))
-        if (config.highlightStrength > 0f) {
-            add(HazeTint(Color.White.copy(alpha = sheenAlpha)))
-        }
+        if (accentAlpha > 0f) add(HazeTint(Color(config.accentColor).copy(alpha = accentAlpha)))
+        if (config.highlightStrength > 0f) add(HazeTint(Color.White.copy(alpha = sheenAlpha)))
     }
     return HazeStyle(
         backgroundColor = surfaceBase,
         tints = tints,
         blurRadius = blur.dp,
         noiseFactor = noise,
-        fallbackTint = HazeTint(surfaceBase.copy(alpha = 0.9f)),
+        fallbackTint = HazeTint(surfaceBase.copy(alpha = 0.88f)),
     )
 }
 
 /**
- * 应用主题 + 液态玻璃宿主：创建 HazeState，挂载主题与渐变背景（模糊源）。
- * Activity 只需用 AppHazeHost 包裹导航内容。
+ * 应用主题 + 液态玻璃宿主：创建 HazeState，挂载主题与彩色渐变背景（模糊源）。
+ * Activity 用 AppHazeHost 包裹导航内容即可。
  */
 @Composable
 fun AppHazeHost(config: ThemeConfig, content: @Composable () -> Unit) {
@@ -126,7 +127,7 @@ fun AppTheme(config: ThemeConfig, content: @Composable () -> Unit) {
             primary = accent,
             onPrimary = Color.White,
             secondary = Color(config.ambientColor),
-            background = Color(0xFF0B1020),
+            background = Color(0xFF070B18),
             onBackground = Color(0xFFE8ECF7),
             surface = Color(0xFF141A2A),
             onSurface = Color(0xFFE8ECF7),
@@ -140,7 +141,7 @@ fun AppTheme(config: ThemeConfig, content: @Composable () -> Unit) {
             primary = accent,
             onPrimary = Color.White,
             secondary = Color(config.ambientColor),
-            background = Color(0xFFF3F6FC),
+            background = Color(0xFFEEF4FF),
             onBackground = Color(0xFF121826),
             surface = Color(0xFFFDFDFF),
             onSurface = Color(0xFF121826),
@@ -160,7 +161,10 @@ fun AppTheme(config: ThemeConfig, content: @Composable () -> Unit) {
     }
 }
 
-/** 液态玻璃背景：渐变底色 + 氛围光斑（被 Haze 采样模糊，玻璃卡片叠加其上）。 */
+/**
+ * 液态玻璃背景：淡蓝紫青渐变 + 四枚高饱和氛围光斑（被 Haze 采样模糊），
+ * 让玻璃卡片的模糊、透色与高光有足够丰富的底色层次。
+ */
 @Composable
 fun GlassBackground(
     config: ThemeConfig,
@@ -169,9 +173,14 @@ fun GlassBackground(
 ) {
     val hazeState = LocalHazeState.current
     val dark = config.darkTheme
-    val base = if (dark) Color(0xFF0B1020) else Color(0xFFF3F6FC)
-    val mid = if (dark) Color(0xFF131B31) else Color(0xFFE6EEFC)
-    val gradient = Brush.linearGradient(listOf(base, mid, base))
+    val base = if (dark) Color(0xFF070B18) else Color(0xFFEEF4FF)
+    val mid = if (dark) Color(0xFF0D1730) else Color(0xFFF7EEFF)
+    val end = if (dark) Color(0xFF150B28) else Color(0xFFE8F8FF)
+    val gradient = Brush.linearGradient(listOf(base, mid, end, base))
+    val ambient = Color(config.ambientColor)
+    val accent = Color(config.accentColor)
+    val pink = if (dark) Color(0xFFEC4899) else Color(0xFFFF7AD9)
+    val cyan = if (dark) Color(0xFF22D3EE) else Color(0xFF38D9F5)
     Box(modifier = modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
@@ -184,33 +193,41 @@ fun GlassBackground(
                     .background(gradient),
             ) {
                 if (config.ambientGlow) {
-                    val ambient = Color(config.ambientColor)
-                    val accent = Color(config.accentColor)
-                    val ambientAlpha = if (dark) 0.36f else 0.26f
-                    val accentAlpha = if (dark) 0.28f else 0.20f
+                    val ambientAlpha = if (dark) 0.52f else 0.42f
+                    val accentAlpha = if (dark) 0.46f else 0.34f
+                    val pinkAlpha = if (dark) 0.34f else 0.24f
+                    val cyanAlpha = if (dark) 0.38f else 0.28f
                     Box(
                         Modifier
                             .align(Alignment.TopStart)
-                            .offset(x = (-80).dp, y = (-60).dp)
-                            .size(320.dp)
-                            .blur(64.dp)
+                            .offset(x = (-90).dp, y = (-70).dp)
+                            .size(370.dp)
+                            .blur(72.dp)
                             .background(ambient.copy(alpha = ambientAlpha), CircleShape),
                     )
                     Box(
                         Modifier
-                            .align(Alignment.CenterEnd)
-                            .offset(x = 80.dp, y = (-40).dp)
-                            .size(240.dp)
+                            .align(Alignment.TopEnd)
+                            .offset(x = 80.dp, y = 20.dp)
+                            .size(300.dp)
                             .blur(70.dp)
                             .background(accent.copy(alpha = accentAlpha), CircleShape),
                     )
                     Box(
                         Modifier
+                            .align(Alignment.BottomStart)
+                            .offset(x = (-60).dp, y = 60.dp)
+                            .size(330.dp)
+                            .blur(80.dp)
+                            .background(pink.copy(alpha = pinkAlpha), CircleShape),
+                    )
+                    Box(
+                        Modifier
                             .align(Alignment.BottomEnd)
-                            .offset(x = 60.dp, y = 80.dp)
+                            .offset(x = 70.dp, y = 40.dp)
                             .size(300.dp)
-                            .blur(76.dp)
-                            .background(accent.copy(alpha = accentAlpha), CircleShape),
+                            .blur(84.dp)
+                            .background(cyan.copy(alpha = cyanAlpha), CircleShape),
                     )
                 }
             }

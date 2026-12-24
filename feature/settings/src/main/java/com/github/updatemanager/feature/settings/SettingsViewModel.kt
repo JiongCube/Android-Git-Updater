@@ -26,6 +26,7 @@ import com.github.updatemanager.core.storage.SecureStore
 import com.github.updatemanager.core.storage.SettingsStore
 import com.github.updatemanager.core.storage.TranslationCacheRepository
 import com.github.updatemanager.core.storage.db.AppDatabase
+import com.github.updatemanager.core.translate.OfflinePluginClient
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,6 +41,9 @@ data class SettingsUiState(
     val includePrereleaseDefault: Boolean = false,
     val backgroundCheckEnabled: Boolean = true,
     val autoCheckHours: Int = 6,
+    val offlinePluginInstalled: Boolean = false,
+    val offlinePluginLabel: String = "",
+    val offlinePluginVersion: String = "",
     val rules: List<AssetRule> = emptyList(),
     val hasPat: Boolean = false,
     val patHint: String = "",
@@ -83,6 +87,7 @@ class SettingsViewModel(
     private val db: AppDatabase,
     private val downloadManager: DownloadManager,
     private val logStore: LogStore,
+    private val offlinePluginClient: OfflinePluginClient,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(SettingsUiState())
@@ -145,6 +150,7 @@ class SettingsViewModel(
         }
         refreshSecrets()
         refreshCacheStats()
+        refreshPluginStatus()
     }
 
     private fun refreshSecrets() {
@@ -212,6 +218,24 @@ class SettingsViewModel(
         refreshSecrets()
         AppLogger.info("Translate", if (key.isBlank()) "已清除自定义端点 Key" else "自定义端点 Key 已更新")
         _state.update { it.copy(message = "自定义端点 Key 已更新") }
+    }
+
+    fun refreshPluginStatus() {
+        viewModelScope.launch {
+            val info = runCatching { offlinePluginClient.findPlugin() }.getOrNull()
+            _state.update {
+                it.copy(
+                    offlinePluginInstalled = info != null,
+                    offlinePluginLabel = info?.label.orEmpty(),
+                    offlinePluginVersion = info?.versionName.orEmpty(),
+                )
+            }
+            AppLogger.info(
+                "Translate",
+                if (info != null) "已检测到离线翻译插件" else "未安装离线翻译插件",
+                info?.let { "${it.label} ${it.versionName}（${it.packageName}）" } ?: "主应用将继续使用在线/内置占位引擎",
+            )
+        }
     }
 
     fun saveGoogleKey(key: String) {

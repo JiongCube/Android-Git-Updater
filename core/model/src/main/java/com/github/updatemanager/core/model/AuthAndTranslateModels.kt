@@ -12,6 +12,8 @@ data class TranslatorConfig(
     val azureEndpoint: String = "https://api.cognitive.microsofttranslator.com",
     val azureRegion: String = "",
     val customEndpoint: String = "",
+    /** 是否启用独立安装的离线翻译插件（未安装时自动忽略）。 */
+    val offlinePluginEnabled: Boolean = true,
 )
 
 data class TranslationResult(

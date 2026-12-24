@@ -18,6 +18,11 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
         </intent>
+        <!-- 发现可选安装的离线翻译插件 APK（无需 QUERY_ALL_PACKAGES） -->
+        <package android:name="com.github.updatemanager.offlineplugin" />
+        <intent>
+            <action android:name="com.github.updatemanager.action.OFFLINE_TRANSLATE" />
+        </intent>
     </queries>
 
     <application
