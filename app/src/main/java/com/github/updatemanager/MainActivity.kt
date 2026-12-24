@@ -153,6 +153,7 @@ private fun AppNavHost(graph: AppGraph) {
                             db = graph.database,
                             downloadManager = graph.downloadManager,
                             logStore = graph.logStore,
+                            offlinePluginClient = graph.offlinePluginClient,
                         )
                     }
                 },

@@ -8,6 +8,7 @@ import com.github.updatemanager.core.download.DownloadManager
 import com.github.updatemanager.core.download.InstallHelper
 import com.github.updatemanager.core.model.BackgroundCheckTrigger
 import com.github.updatemanager.core.model.MirrorSettings
+import com.github.updatemanager.core.model.TranslateEngine
 import com.github.updatemanager.core.network.GithubRepository
 import com.github.updatemanager.core.network.GitHubTokenProvider
 import com.github.updatemanager.core.network.MirrorRouter
@@ -25,6 +26,8 @@ import com.github.updatemanager.core.storage.SkippedVersionRepository
 import com.github.updatemanager.core.storage.TranslationCacheRepository
 import com.github.updatemanager.core.storage.WatchRepository
 import com.github.updatemanager.core.storage.db.AppDatabase
+import com.github.updatemanager.core.translate.OfflinePluginClient
+import com.github.updatemanager.core.translate.OfflinePluginProvider
 import com.github.updatemanager.core.translate.SecretReader
 import com.github.updatemanager.core.translate.TranslationManager
 import kotlinx.coroutines.CoroutineScope
@@ -67,10 +70,18 @@ class AppGraph(context: Context) {
     val translationCache = TranslationCacheRepository(database)
     val downloadHistory = DownloadHistoryRepository(database)
     val backupManager = BackupManager(database, settingsStore)
+    val offlinePluginClient = OfflinePluginClient(appContext)
 
     val translationManager = TranslationManager(
         cache = translationCache,
         secrets = SecretReader { key -> secureStore.getString(key) },
+        providers = TranslationManager.defaultProviders().map { provider ->
+            if (provider.engine == TranslateEngine.OFFLINE_OPUS) {
+                OfflinePluginProvider(offlinePluginClient)
+            } else {
+                provider
+            }
+        },
     )
 
     val scanner = ApkScanner(appContext)

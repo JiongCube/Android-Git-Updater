@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -40,9 +41,10 @@ import com.github.updatemanager.core.model.ThemeConfig
 import dev.chrisbanes.haze.hazeEffect
 
 /**
- * 液态玻璃卡片：Haze 实时模糊背景 + 主题化 tint / 噪声 + 顶部高光渐变 + 高光描边。
- * - FULL / REDUCED 档且存在 HazeState 时走 Haze 模糊；
- * - SCRIM 档 / 低版本 / 关闭模糊时回退为半透明纯色底板（仍保留高光与描边）。
+ * 液态玻璃卡片（增强版）：
+ * Haze 实时模糊背景 + 表面/强调色/白色高光三层 tint + 噪声颗粒；
+ * 叠加纵向 sheen、左上角径向镜面高光、白→强调色→白渐变描边，通透且带折射光泽。
+ * SCRIM / 无 Haze 时回退半透明底板（仍保留高光与描边）。
  */
 @Composable
 fun GlassCard(
@@ -57,43 +59,59 @@ fun GlassCard(
     val tier = GlassTierResolver.resolve(config)
     val activeHaze = hazeState?.takeIf { tier != ResolvedGlassTier.SCRIM && config.blurRadius > 0f }
     val shape = RoundedCornerShape(cornerRadius)
-    val highlight = Color.White.copy(alpha = (0.6f * config.highlightStrength).coerceIn(0.05f, 0.85f))
-    val borderBrush = Brush.linearGradient(listOf(highlight, highlight.copy(alpha = 0.06f)))
+    val accent = Color(config.accentColor)
+    val white = Color.White
+    val borderBrush = Brush.linearGradient(
+        listOf(
+            white.copy(alpha = (0.9f * config.highlightStrength).coerceIn(0.12f, 0.95f)),
+            accent.copy(alpha = (0.16f + 0.22f * config.refraction).coerceIn(0.05f, 0.4f)),
+            white.copy(alpha = 0.12f),
+        ),
+    )
     val sheen = if (config.darkTheme) {
         Brush.verticalGradient(
             listOf(
-                Color.White.copy(alpha = 0.14f * config.highlightStrength),
+                white.copy(alpha = 0.16f * config.highlightStrength),
                 Color.Transparent,
-                Color.White.copy(alpha = 0.02f),
+                accent.copy(alpha = 0.07f * config.highlightStrength),
             ),
         )
     } else {
         Brush.verticalGradient(
             listOf(
-                Color.White.copy(alpha = 0.5f * config.highlightStrength),
+                white.copy(alpha = 0.58f * config.highlightStrength),
                 Color.Transparent,
-                Color.White.copy(alpha = 0.08f),
+                accent.copy(alpha = 0.06f * config.highlightStrength),
             ),
         )
     }
-
+    val specular = Brush.radialGradient(
+        colors = listOf(
+            white.copy(alpha = 0.30f * config.highlightStrength),
+            Color.Transparent,
+        ),
+        center = Offset(110f, 24f),
+        radius = 420f,
+    )
+    val elevation = when (tier) {
+        ResolvedGlassTier.FULL -> 12.dp
+        ResolvedGlassTier.REDUCED -> 8.dp
+        ResolvedGlassTier.SCRIM -> 2.dp
+    }
     var base = modifier
-        .shadow(
-            elevation = if (tier == ResolvedGlassTier.SCRIM) 2.dp else 10.dp,
-            shape = shape,
-            clip = false,
-        )
+        .shadow(elevation = elevation, shape = shape, clip = false)
         .clip(shape)
     base = if (activeHaze != null) {
         base.hazeEffect(state = activeHaze, style = glassHazeStyle(config, tier))
     } else {
-        val alpha = config.opacity.coerceIn(0.35f, 0.98f)
-        val surface = if (config.darkTheme) Color(0xFF161D30).copy(alpha = alpha) else Color.White.copy(alpha = alpha)
+        val alpha = config.opacity.coerceIn(0.34f, 0.98f)
+        val surface = if (config.darkTheme) Color(0xFF141D31).copy(alpha = alpha) else Color.White.copy(alpha = alpha)
         base.background(surface, shape)
     }
     base = base
         .background(sheen, shape)
-        .border(BorderStroke(1.dp, borderBrush), shape)
+        .background(specular, shape)
+        .border(BorderStroke(1.2.dp, borderBrush), shape)
     if (onClick != null) base = base.clickable { onClick() }
     Column(modifier = base.padding(contentPadding), content = content)
 }
@@ -156,7 +174,10 @@ fun GlassTextButton(text: String, onClick: () -> Unit, modifier: Modifier = Modi
     }
 }
 
-/** 顶部玻璃栏：底部圆角 + Haze 模糊 + 高光描边，形成悬浮玻璃条。 */
+/**
+ * 顶部悬浮胶囊玻璃栏：与屏幕左右留白、四角大圆角，Haze 实时模糊带三层 tint + 镜面高光 + 渐变描边；
+ * 不再贴满屏幕顶部被状态栏裁切。调用方只需保证根布局已消费安全区 insets。
+ */
 @Composable
 fun GlassTopBar(
     title: String,
@@ -169,60 +190,85 @@ fun GlassTopBar(
     val hazeState = LocalHazeState.current
     val tier = GlassTierResolver.resolve(config)
     val activeHaze = hazeState?.takeIf { tier != ResolvedGlassTier.SCRIM && config.blurRadius > 0f }
-    val shape = RoundedCornerShape(bottomStart = config.cornerRadius.dp, bottomEnd = config.cornerRadius.dp)
-    val highlight = Color.White.copy(alpha = (0.55f * config.highlightStrength).coerceIn(0.05f, 0.8f))
-    val borderBrush = Brush.verticalGradient(listOf(highlight, highlight.copy(alpha = 0.05f)))
-    var base = modifier
-        .fillMaxWidth()
-        .clip(shape)
-    base = if (activeHaze != null) {
-        base.hazeEffect(state = activeHaze, style = glassHazeStyle(config, tier))
+    val shape = RoundedCornerShape(30.dp)
+    val accent = Color(config.accentColor)
+    val white = Color.White
+    val borderBrush = Brush.linearGradient(
+        listOf(
+            white.copy(alpha = (0.85f * config.highlightStrength).coerceIn(0.12f, 0.9f)),
+            accent.copy(alpha = 0.22f),
+            white.copy(alpha = 0.12f),
+        ),
+    )
+    val sheen = Brush.verticalGradient(
+        listOf(
+            white.copy(alpha = (if (config.darkTheme) 0.16f else 0.55f) * config.highlightStrength),
+            Color.Transparent,
+        ),
+    )
+    val specular = Brush.radialGradient(
+        colors = listOf(white.copy(alpha = 0.26f * config.highlightStrength), Color.Transparent),
+        center = Offset(120f, 16f),
+        radius = 340f,
+    )
+    var capsule = Modifier.fillMaxWidth().clip(shape)
+    capsule = if (activeHaze != null) {
+        capsule.hazeEffect(state = activeHaze, style = glassHazeStyle(config, tier))
     } else {
-        val alpha = config.opacity.coerceIn(0.35f, 0.98f)
-        val surface = if (config.darkTheme) Color(0xFF161D30).copy(alpha = alpha) else Color.White.copy(alpha = alpha)
-        base.background(surface, shape)
+        val alpha = config.opacity.coerceIn(0.34f, 0.98f)
+        val surface = if (config.darkTheme) Color(0xFF141D31).copy(alpha = alpha) else Color.White.copy(alpha = alpha)
+        capsule.background(surface, shape)
     }
-    base = base.border(1.dp, borderBrush, shape)
+    capsule = capsule
+        .background(sheen, shape)
+        .background(specular, shape)
+        .border(BorderStroke(1.2.dp, borderBrush), shape)
 
-    Row(
-        modifier = base.padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
     ) {
-        if (onBack != null) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    imageVector = Icons.Filled.ArrowBack,
-                    contentDescription = "返回",
-                    tint = MaterialTheme.colorScheme.onBackground,
-                )
+        Row(
+            modifier = capsule.padding(start = 4.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onBack != null) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        imageVector = Icons.Filled.ArrowBack,
+                        contentDescription = "返回",
+                        tint = MaterialTheme.colorScheme.onBackground,
+                    )
+                }
+            } else {
+                Box(Modifier.padding(start = 8.dp))
             }
-        } else {
-            Box(Modifier.padding(start = 8.dp))
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (!subtitle.isNullOrBlank()) {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                content = actions,
+            )
         }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            content = actions,
-        )
     }
 }
 

@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -166,9 +167,9 @@ fun SettingsRoute(viewModel: SettingsViewModel, onBack: () -> Unit) {
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = Color.Transparent,
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { padding ->
-        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+        Column(modifier = Modifier.fillMaxSize().padding(padding).windowInsetsPadding(WindowInsets.safeDrawing)) {
             GlassTopBar(title = "设置", subtitle = "主题 · 认证 · 镜像 · 翻译 · 数据", onBack = onBack)
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -695,7 +696,7 @@ private fun TranslateSection(state: SettingsUiState, viewModel: SettingsViewMode
                 TranslateEngine.AZURE to "Azure",
                 TranslateEngine.GOOGLE to "Google",
                 TranslateEngine.LIBRE to "自定义端点",
-                TranslateEngine.OFFLINE_OPUS to "离线 Opus-MT",
+                TranslateEngine.OFFLINE_OPUS to "离线插件",
                 TranslateEngine.ML_KIT to "ML Kit",
             ).forEach { (engine, label) ->
                 ChoiceChip(text = label, selected = config.preferred == engine, onClick = {
@@ -705,7 +706,7 @@ private fun TranslateSection(state: SettingsUiState, viewModel: SettingsViewMode
         }
         Spacer(Modifier.height(4.dp))
         Text(
-            "降级顺序：Azure → Google Cloud Translation → 自定义端点 → 离线 Opus-MT → ML Kit（未配置或无 Key 的引擎自动跳过）。译文按「原文内容 SHA-256 + 语言 + 引擎」持久化缓存，相同内容再次翻译直接复用、无需联网；可在「缓存管理」查看与清理。",
+            "降级顺序：Azure → Google Cloud Translation → 自定义端点 → 离线插件（独立 APK）→ ML Kit（未配置或无 Key 的引擎自动跳过）。译文按「原文内容 SHA-256 + 语言 + 引擎」持久化缓存，相同内容再次翻译直接复用、无需联网；可在「缓存管理」查看与清理。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -756,6 +757,49 @@ private fun TranslateSection(state: SettingsUiState, viewModel: SettingsViewMode
             viewModel.saveCustomKey(customKeyInput)
             customKeyInput = ""
         }, enabled = customKeyInput.isNotBlank(), primary = false)
+
+        Spacer(Modifier.height(12.dp))
+        Text("离线翻译插件（独立 APK · 可选）", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    if (state.offlinePluginInstalled) {
+                        "已检测到：${state.offlinePluginLabel.ifBlank { "离线翻译插件" }} ${state.offlinePluginVersion}"
+                    } else {
+                        "未检测到离线翻译插件 APK"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    if (state.offlinePluginInstalled) {
+                        "插件不声明网络权限；内置术语/短语离线翻译，可单独停用而无需卸载"
+                    } else {
+                        "安装 github-update-manager-offline-translate-plugin-*.apk 后点右侧重新检测；不安装不影响其他翻译引擎"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            GlassButton("重新检测插件", viewModel::refreshPluginStatus, primary = false)
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("启用离线翻译插件", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                Text(
+                    "关闭后降级链会跳过离线插件（即使已安装）；也可在上方首选引擎中直接指定",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = config.offlinePluginEnabled,
+                onCheckedChange = { checked -> viewModel.updateTranslator { cfg -> cfg.copy(offlinePluginEnabled = checked) } },
+            )
+        }
     }
 }
 

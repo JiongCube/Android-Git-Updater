@@ -3,7 +3,7 @@
 面向国内网络环境的 Android 端 GitHub 更新管理器：扫描本机已安装 APP 与版本，绑定 GitHub 仓库，校验 Release 更新，多镜像下载稳定版 / 预发布版 / 旧版，直接调起系统安装器；附带 GitHub 仓库浏览、多途径翻译、本地收藏与记录。
 
 - 规格基线：`GitHub更新管理器-开发方案.md`（2026-12-24 汇总定稿）
-- 当前版本：`0.5.1-p4`（`minSdk 26` / `targetSdk 36`，Kotlin 2.1.20 + Compose 1.8.2 / BOM 2025.05.01）
+- 当前版本：`0.6.0-p5`（主应用）+ `1.0.0`（可选离线翻译插件 APK）（`minSdk 26` / `targetSdk 36`，Kotlin 2.1.20 + Compose 1.8.2 / BOM 2025.05.01）
 - 玻璃渲染：Haze `1.6.10`（实时背景模糊 + 噪点材质 + 高光 tint）
 - Markdown：Markwon `4.6.2`（core / ext-tables / ext-tasklist / ext-strikethrough）
 - 包名：`com.github.updatemanager`
@@ -16,7 +16,28 @@ export ANDROID_HOME=/opt/android-sdk   # 或修改 local.properties 的 sdk.dir
 ./gradlew :core:model:test :core:apk:testDebugUnitTest
 ```
 
-产物：`app/build/outputs/apk/debug/app-debug.apk`，以及便于分发的 `dist/github-update-manager-0.5.1-p4-debug.apk`。
+产物：`app/build/outputs/apk/debug/app-debug.apk`，以及便于分发的 `dist/github-update-manager-0.6.0-p5-debug.apk`。
+可选离线翻译插件（独立模块 `plugin:offline-translate`）：`./gradlew :plugin:offline-translate:assembleDebug` → `dist/github-update-manager-offline-translate-plugin-1.0.0-debug.apk`。
+
+## 0.6.0-p5 新增
+
+### 顶部标题栏胶囊化 + 状态栏安全区修复
+- `GlassTopBar` 改为悬浮胶囊玻璃栏：四角 30dp 圆角、左右 12dp + 上下留白，不再贴满屏幕顶部被状态栏裁切；带 Haze 实时模糊、sheen、左上镜面高光与渐变描边。
+- 四个页面（首页 / 版本详情 / 仓库浏览 / 设置）根布局改为显式 `windowInsetsPadding(WindowInsets.safeDrawing)`，并将 Scaffold 的 `contentWindowInsets` 置零避免双重内边距；状态栏、挖孔、手势导航区均不再遮挡标题栏或内容。
+
+### 液态玻璃效果增强
+- 背景升级为淡蓝/紫/青渐变 + 四枚高饱和氛围光斑（ambient、accent、pink、cyan），给 Haze 模糊提供更丰富的层次与色彩。
+- `glassHazeStyle` 改为三层 tint（表面色 + 低透明强调色 + 白色高光）+ 更高噪声颗粒；不透明度下限降至 30%，预设更通透（42%–56%），模糊半径提高（26–34dp）。
+- 玻璃卡片/顶栏叠加：纵向 sheen、左上角径向镜面高光、白色→强调色→白色渐变描边（1.2dp）、更高投影；SCRIM / 低版本仍回退半透明底板并保留高光描边。
+- 预设参数同步调整：iOS 液态玻璃（opacity 0.42 / blur 34dp）、OriginOS 透亮（0.56 / 26dp）、深色磨砂（0.42 / 30dp）、省电纯色不变。
+
+### 离线翻译插件（独立 APK，可选安装）
+- 新增独立应用模块 `plugin:offline-translate`（包名 `com.github.updatemanager.offlineplugin`，版本 1.0.0），**不声明 INTERNET 权限**、无运行时权限，体积约 0.8MB。
+- 插件提供导出 Service `OfflineTranslateService`（Action `com.github.updatemanager.action.OFFLINE_TRANSLATE`，含 `CATEGORY_DEFAULT`），通过 `Messenger + Bundle` 协议通信：请求 `requestId / text / targetLanguage`，响应 `requestId / ok / text / error`；翻译在独立 HandlerThread 执行。
+- 插件内置离线术语/短语引擎 `GlossaryTranslator`（约 200 条常见 Release 更新日志用语，英文 → 简体中文；保留 Markdown 结构、跳过行内 `代码` 与 ```代码块```）；插件自带信息页说明用途、协议与隐私。
+- 主应用新增 `OfflinePluginClient`（通过 `<queries>` 中的插件包名与 Action 发现并绑定，超时 20s、异常统一转 IO 错误）与 `OfflinePluginProvider`（取代原占位实现，引擎 `OFFLINE_OPUS` 显示为「离线翻译插件（独立 APK）」）；`TranslatorConfig.offlinePluginEnabled` 控制是否启用，未安装/停用时自动跳过。
+- 设置 → 多途径翻译新增：插件检测状态与「重新检测插件」、启用开关；首选引擎芯片改为「离线插件」；安装说明见设置页提示。安装插件后，即使不配置任何在线 Key，离线降级链也可返回术语译文。
+- 宿主清单只新增 `<package android:name="com.github.updatemanager.offlineplugin"/>` 与插件 Action 的 `<queries>`，仍不申请 `QUERY_ALL_PACKAGES`。
 
 ## 0.5.0-p4 新增
 

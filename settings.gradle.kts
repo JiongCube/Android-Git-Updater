@@ -32,4 +32,5 @@ include(
     ":feature:detail",
     ":feature:repo",
     ":feature:settings",
+    ":plugin:offline-translate",
 )
