@@ -90,3 +90,17 @@ object AppLogger {
 
     fun recent(limit: Int = 300): List<LogEntry> = logs.value.takeLast(limit)
 }
+
+/**
+ * 后台检查「立即执行」触发点：由 app 模块在初始化时注册真实实现（WorkManager 一次性任务），
+ * Feature 模块通过它触发，避免反向依赖 app 模块。
+ */
+object BackgroundCheckTrigger {
+    @Volatile
+    var runNow: (() -> Unit)? = null
+
+    fun trigger(): Boolean {
+        val action = runNow ?: return false
+        return runCatching { action() }.isSuccess
+    }
+}

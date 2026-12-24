@@ -16,6 +16,7 @@ import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -70,6 +71,15 @@ class UpdateCheckScheduler(private val context: Context) {
             "已调度后台定时检查",
             "每 $interval 小时（联网时执行；受系统省电/自启动/配额影响可能延后）",
         )
+    }
+
+    /** 投递一次立即执行的后台检查（用于手动验证 Worker + 通知链路），不影响周期任务。 */
+    fun enqueueOneTimeNow() {
+        val request = OneTimeWorkRequestBuilder<UpdateCheckWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .build()
+        WorkManager.getInstance(context).enqueue(request)
+        AppLogger.info("Worker", "已手动提交一次后台检查任务")
     }
 
     companion object {

@@ -791,9 +791,11 @@ private fun StrategySection(state: SettingsUiState, viewModel: SettingsViewModel
                     )
                 }
             }
+            Spacer(Modifier.height(6.dp))
+            GlassButton("立即运行一次后台检查", viewModel::runBackgroundCheckNow, primary = false)
             Spacer(Modifier.height(4.dp))
             Text(
-                "通知需要「通知权限」（首页权限引导或上方权限区块可开启）；已跳过的版本不会重复提醒。",
+                "通知需要「通知权限」（首页权限引导或上方权限区块可开启）；已跳过的版本不会重复提醒。一次性立即检查结果可在「运行日志」查看（Worker 标签）。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

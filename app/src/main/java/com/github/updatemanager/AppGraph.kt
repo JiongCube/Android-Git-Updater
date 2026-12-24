@@ -6,6 +6,7 @@ import com.github.updatemanager.core.apk.ApkScanner
 import com.github.updatemanager.core.download.DownloadCenter
 import com.github.updatemanager.core.download.DownloadManager
 import com.github.updatemanager.core.download.InstallHelper
+import com.github.updatemanager.core.model.BackgroundCheckTrigger
 import com.github.updatemanager.core.model.MirrorSettings
 import com.github.updatemanager.core.network.GithubRepository
 import com.github.updatemanager.core.network.GitHubTokenProvider
@@ -97,6 +98,7 @@ class AppGraph(context: Context) {
         appScope.launch {
             settingsStore.downloadDirUri.collectLatest { downloadManager.updateExportDirectory(it) }
         }
+        BackgroundCheckTrigger.runNow = { updateCheckScheduler.enqueueOneTimeNow() }
         // 后台定时检查：开关/间隔变化时重新调度 WorkManager 唯一周期任务
         appScope.launch {
             combine(

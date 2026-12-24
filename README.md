@@ -3,7 +3,7 @@
 面向国内网络环境的 Android 端 GitHub 更新管理器：扫描本机已安装 APP 与版本，绑定 GitHub 仓库，校验 Release 更新，多镜像下载稳定版 / 预发布版 / 旧版，直接调起系统安装器；附带 GitHub 仓库浏览、多途径翻译、本地收藏与记录。
 
 - 规格基线：`GitHub更新管理器-开发方案.md`（2026-12-24 汇总定稿）
-- 当前版本：`0.5.0-p4`（`minSdk 26` / `targetSdk 36`，Kotlin 2.1.20 + Compose 1.8.2 / BOM 2025.05.01）
+- 当前版本：`0.5.1-p4`（`minSdk 26` / `targetSdk 36`，Kotlin 2.1.20 + Compose 1.8.2 / BOM 2025.05.01）
 - 玻璃渲染：Haze `1.6.10`（实时背景模糊 + 噪点材质 + 高光 tint）
 - Markdown：Markwon `4.6.2`（core / ext-tables / ext-tasklist / ext-strikethrough）
 - 包名：`com.github.updatemanager`
@@ -16,7 +16,7 @@ export ANDROID_HOME=/opt/android-sdk   # 或修改 local.properties 的 sdk.dir
 ./gradlew :core:model:test :core:apk:testDebugUnitTest
 ```
 
-产物：`app/build/outputs/apk/debug/app-debug.apk`，以及便于分发的 `dist/github-update-manager-0.5.0-p4-debug.apk`。
+产物：`app/build/outputs/apk/debug/app-debug.apk`，以及便于分发的 `dist/github-update-manager-0.5.1-p4-debug.apk`。
 
 ## 0.5.0-p4 新增
 
@@ -29,6 +29,7 @@ export ANDROID_HOME=/opt/android-sdk   # 或修改 local.properties 的 sdk.dir
 - `UpdateCheckWorker`（CoroutineWorker）周期任务：联网约束下轻量扫描已绑定应用、强制刷新各仓库 Releases（带 ETag/缓存与镜像路由），按稳定/预发布配置、Asset 规则与跳过版本计算可更新项，不弹页面。
 - 发现可更新应用时发送系统通知（BigText 列出「应用 旧版本 → 新版本」，点击回到应用）；Android 13+ 未授予通知权限时跳过通知并写入日志。
 - `UpdateCheckScheduler` 以唯一周期任务（`periodic_update_check`）管理：设置页「检查与通知」新增开关与间隔选择（1 / 3 / 6 / 12 / 24 小时），使用 `ExistingPeriodicWorkPolicy.UPDATE` 更新配置，指数退避（30 分钟起），关闭开关即取消任务。
+- 设置页提供「立即运行一次后台检查」按钮：投递一次 `OneTimeWorkRequest` 验证 WorkManager、通知与日志链路，不影响周期调度。
 - 设置项持久化到 DataStore：`background_check_enabled`、`auto_check_hours`；Android 16 JobScheduler/WorkManager 配额与 OriginOS 自启动/省电限制可能延迟执行，UI 已注明。
 
 ### Asset 匹配规则可视化管理
