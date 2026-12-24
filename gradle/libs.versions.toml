@@ -17,6 +17,7 @@ datastore = "1.1.7"
 securityCrypto = "1.1.0-alpha06"
 haze = "1.6.10"
 markwon = "4.6.2"
+work = "2.10.1"
 junit = "4.13.2"
 
 [libraries]
@@ -49,6 +50,7 @@ markwon-core = { group = "io.noties.markwon", name = "core", version.ref = "mark
 markwon-tables = { group = "io.noties.markwon", name = "ext-tables", version.ref = "markwon" }
 markwon-tasklist = { group = "io.noties.markwon", name = "ext-tasklist", version.ref = "markwon" }
 markwon-strikethrough = { group = "io.noties.markwon", name = "ext-strikethrough", version.ref = "markwon" }
+androidx-work-runtime-ktx = { group = "androidx.work", name = "work-runtime-ktx", version.ref = "work" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 
 [plugins]

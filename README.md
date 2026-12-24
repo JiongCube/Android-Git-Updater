@@ -3,7 +3,7 @@
 面向国内网络环境的 Android 端 GitHub 更新管理器：扫描本机已安装 APP 与版本，绑定 GitHub 仓库，校验 Release 更新，多镜像下载稳定版 / 预发布版 / 旧版，直接调起系统安装器；附带 GitHub 仓库浏览、多途径翻译、本地收藏与记录。
 
 - 规格基线：`GitHub更新管理器-开发方案.md`（2026-12-24 汇总定稿）
-- 当前版本：`0.4.0-p3`（`minSdk 26` / `targetSdk 36`，Kotlin 2.1.20 + Compose 1.8.2 / BOM 2025.05.01）
+- 当前版本：`0.5.0-p4`（`minSdk 26` / `targetSdk 36`，Kotlin 2.1.20 + Compose 1.8.2 / BOM 2025.05.01）
 - 玻璃渲染：Haze `1.6.10`（实时背景模糊 + 噪点材质 + 高光 tint）
 - Markdown：Markwon `4.6.2`（core / ext-tables / ext-tasklist / ext-strikethrough）
 - 包名：`com.github.updatemanager`
@@ -16,7 +16,28 @@ export ANDROID_HOME=/opt/android-sdk   # 或修改 local.properties 的 sdk.dir
 ./gradlew :core:model:test :core:apk:testDebugUnitTest
 ```
 
-产物：`app/build/outputs/apk/debug/app-debug.apk`，以及便于分发的 `dist/github-update-manager-0.4.0-p3-debug.apk`。
+产物：`app/build/outputs/apk/debug/app-debug.apk`，以及便于分发的 `dist/github-update-manager-0.5.0-p4-debug.apk`。
+
+## 0.5.0-p4 新增
+
+### 跳过此版本
+- 更新卡片新增「跳过此版本（tag）」入口：按「应用 + 仓库」记录忽略的 Release tag（Room 新表 `skipped_versions`，数据库 v2→v3 非破坏性迁移）；后续新版本仍会正常提醒。
+- 被跳过的候选卡片显示「已跳过」徽章（灰色）与说明，提供「取消跳过此版本」；首页待更新计数不含已跳过项；后台检查同样尊重跳过记录。
+- 设置 → 缓存管理新增「已跳过版本」统计与清空；解绑应用时自动清除对应跳过记录；一键清空缓存不会动跳过记录。
+
+### 后台定时检查 + 更新通知（WorkManager）
+- `UpdateCheckWorker`（CoroutineWorker）周期任务：联网约束下轻量扫描已绑定应用、强制刷新各仓库 Releases（带 ETag/缓存与镜像路由），按稳定/预发布配置、Asset 规则与跳过版本计算可更新项，不弹页面。
+- 发现可更新应用时发送系统通知（BigText 列出「应用 旧版本 → 新版本」，点击回到应用）；Android 13+ 未授予通知权限时跳过通知并写入日志。
+- `UpdateCheckScheduler` 以唯一周期任务（`periodic_update_check`）管理：设置页「检查与通知」新增开关与间隔选择（1 / 3 / 6 / 12 / 24 小时），使用 `ExistingPeriodicWorkPolicy.UPDATE` 更新配置，指数退避（30 分钟起），关闭开关即取消任务。
+- 设置项持久化到 DataStore：`background_check_enabled`、`auto_check_hours`；Android 16 JobScheduler/WorkManager 配额与 OriginOS 自启动/省电限制可能延迟执行，UI 已注明。
+
+### Asset 匹配规则可视化管理
+- 设置页新增「Asset 匹配规则」区块：列出全部规则（名称、仓库正则、文件名正则、排除正则），支持删除自定义/导入规则；「添加规则」对话框提供名称、仓库正则、资产文件名正则、排除正则可视化配置并校验正则合法性（无效时提示并阻止保存）。
+- 导入的 Obtainium 规则与内置打分规则（`.apk` 后缀 + 包名/仓库名相关度 + arm64/universal 权重）协同生效，自定义规则优先。
+
+### 安装前校验提示增强
+- 首页下载完成后的安装确认框补充：APK 包名/版本名/versionCode、格式化签名 SHA-256 指纹、签名校验结论（首次记录/与历史一致/不一致阻止）、本机当前版本与 versionCode、保存位置（自定义目录或应用目录）。
+- 所有跳过版本/后台检查/规则增删/定时设置变更均写入运行日志。
 
 ## 0.4.0-p3 新增
 

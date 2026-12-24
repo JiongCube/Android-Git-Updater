@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.github.updatemanager.core.apk.ApkInspector
 import com.github.updatemanager.core.apk.ApkScanner
+import com.github.updatemanager.core.apk.ApkSignatures
 import com.github.updatemanager.core.apk.UpdateResolver
 import com.github.updatemanager.core.download.DownloadCenter
 import com.github.updatemanager.core.download.DownloadRequest
@@ -23,6 +24,7 @@ import com.github.updatemanager.core.model.UpdateStatus
 import com.github.updatemanager.core.network.GithubRepository
 import com.github.updatemanager.core.storage.AssetRuleRepository
 import com.github.updatemanager.core.storage.SignatureRepository
+import com.github.updatemanager.core.storage.SkippedVersionRepository
 import com.github.updatemanager.core.storage.WatchRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -79,6 +81,7 @@ class HomeViewModel(
     private val github: GithubRepository,
     private val signatureRepo: SignatureRepository,
     private val assetRuleRepo: AssetRuleRepository,
+    private val skippedRepo: SkippedVersionRepository,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(HomeUiState())
@@ -122,6 +125,9 @@ class HomeViewModel(
                 val installedByPkg = installed.associateBy { it.packageName }
                 val bindings = watchRepo.observeBindings().first()
                 val rules = assetRuleRepo.rules()
+                val skipped = runCatching { skippedRepo.getAll() }
+                    .getOrDefault(emptyList())
+                    .associateBy { "${it.packageName}@${it.repoFullName}" }
                 val candidates = mutableListOf<UpdateCandidate>()
                 var firstError: String? = null
 
@@ -147,10 +153,19 @@ class HomeViewModel(
                         val releases = github.getReleases(ref, forceRefresh)
                         watchRepo.markChecked(ref.fullName, null)
                         val resolved = UpdateResolver.resolve(app, ref, releases, includePrerelease, rules)
-                        candidates += if (installedApp == null) {
-                            resolved.copy(status = UpdateStatus.UNKNOWN, message = "本机未安装该应用（或系统不可见），无法确认当前版本")
-                        } else {
-                            resolved
+                        val skip = skipped["${app.packageName}@${ref.fullName}"]
+                        candidates += when {
+                            installedApp == null -> resolved.copy(
+                                status = UpdateStatus.UNKNOWN,
+                                message = "本机未安装该应用（或系统不可见），无法确认当前版本",
+                            )
+                            skip != null && resolved.releaseTag == skip.tagName &&
+                                (resolved.status == UpdateStatus.UPDATE_AVAILABLE || resolved.status == UpdateStatus.PRERELEASE_AVAILABLE) ->
+                                resolved.copy(
+                                    status = UpdateStatus.SKIPPED,
+                                    message = "已跳过版本 ${skip.tagName}（后续新版本仍会提醒，可取消跳过）",
+                                )
+                            else -> resolved
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -171,7 +186,7 @@ class HomeViewModel(
                 }
                 // 固定按应用名排序：切换预发布开关时不改变卡片位置，避免界面跳动
                 val sorted = candidates.sortedBy { it.appLabel.lowercase() }
-                AppLogger.info("Home", "检查更新完成", "绑定 ${bindings.size} 个应用，可更新 ${sorted.count { it.status == UpdateStatus.UPDATE_AVAILABLE || it.status == UpdateStatus.PRERELEASE_AVAILABLE }} 个${if (firstError != null) "，部分失败：$firstError" else ""}")
+                AppLogger.info("Home", "检查更新完成", "绑定 ${bindings.size} 个应用，可更新 ${sorted.count { it.status == UpdateStatus.UPDATE_AVAILABLE || it.status == UpdateStatus.PRERELEASE_AVAILABLE }} 个，已跳过 ${sorted.count { it.status == UpdateStatus.SKIPPED }} 个${if (firstError != null) "，部分失败：$firstError" else ""}")
                 _state.update {
                     it.copy(
                         candidates = sorted,
@@ -249,6 +264,7 @@ class HomeViewModel(
     fun unbind(candidate: UpdateCandidate) {
         viewModelScope.launch {
             watchRepo.unbindApp(candidate.packageName)
+            skippedRepo.clear(candidate.packageName)
             _state.update { it.copy(message = "已解绑 ${candidate.appLabel}") }
             refresh(forceRefresh = false)
         }
@@ -270,6 +286,50 @@ class HomeViewModel(
             _state.update {
                 it.copy(message = if (next) "已开启「${candidate.appLabel}」的预发布版本" else "已关闭「${candidate.appLabel}」的预发布版本")
             }
+            refresh(forceRefresh = false)
+        }
+    }
+
+    // endregion
+
+    // region 跳过版本
+
+    /** 跳过当前候选版本：后续新版本发布时仍会提醒；可在卡片上取消跳过。 */
+    fun skipCurrentVersion(candidate: UpdateCandidate) {
+        val tag = candidate.releaseTag ?: return
+        val waitingStatus = if (candidate.releasePrerelease) UpdateStatus.PRERELEASE_AVAILABLE else UpdateStatus.UPDATE_AVAILABLE
+        _state.update { s ->
+            s.copy(
+                candidates = s.candidates.map {
+                    if (it.packageName == candidate.packageName) {
+                        it.copy(status = UpdateStatus.SKIPPED, message = "已跳过版本 $tag（后续新版本仍会提醒，可取消跳过）")
+                    } else {
+                        it
+                    }
+                },
+            )
+        }
+        viewModelScope.launch {
+            skippedRepo.skip(candidate.packageName, candidate.repoFullName, tag, candidate.targetVersionName)
+            AppLogger.info("Home", "已跳过版本：${candidate.appLabel}", "repo=${candidate.repoFullName}, tag=$tag")
+            _state.update { it.copy(message = "已跳过 ${candidate.appLabel} 的版本 $tag，后续新版本仍会提醒") }
+            refresh(forceRefresh = false)
+        }
+    }
+
+    fun unskipVersion(candidate: UpdateCandidate) {
+        val restored = if (candidate.releasePrerelease) UpdateStatus.PRERELEASE_AVAILABLE else UpdateStatus.UPDATE_AVAILABLE
+        _state.update { s ->
+            s.copy(
+                candidates = s.candidates.map {
+                    if (it.packageName == candidate.packageName) it.copy(status = restored, message = null) else it
+                },
+            )
+        }
+        viewModelScope.launch {
+            skippedRepo.clear(candidate.packageName)
+            AppLogger.info("Home", "取消跳过版本：${candidate.appLabel}")
+            _state.update { it.copy(message = "已取消跳过 ${candidate.appLabel}") }
             refresh(forceRefresh = false)
         }
     }
@@ -459,8 +519,14 @@ class HomeViewModel(
                 installedVersionCode = installedVersionCode,
                 signatureVerdict = verdict,
                 status = PromptStatus.READY,
-                message = "APK 校验通过：${summary.packageName} ${summary.versionName}（versionCode=${summary.versionCode}）。" +
-                    if (verdict == SignatureVerdict.NEW) "首次记录该应用的签名指纹。" else "签名指纹与历史记录一致。",
+                message = buildString {
+                    append("APK 校验通过：${summary.packageName} ${summary.versionName}（versionCode=${summary.versionCode}）")
+                    append("\n签名 SHA-256：${ApkSignatures.formatForDisplay(summary.signerSha256)}")
+                    append("\n签名校验：")
+                    append(if (verdict == SignatureVerdict.NEW) "首次记录该应用的签名指纹" else "与历史记录一致")
+                    append("\n本机当前：${installed?.versionName ?: binding?.installedVersionName?.ifBlank { "未知" } ?: "未安装"}（versionCode=$installedVersionCode）")
+                    append("\n保存位置：${task.exportedPath ?: file.absolutePath}")
+                },
             )
         }
         AppLogger.info(

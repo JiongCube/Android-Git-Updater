@@ -18,8 +18,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         DownloadRecordEntity::class,
         FavoriteRepoEntity::class,
         AssetRuleEntity::class,
+        SkippedVersionEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -31,6 +32,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun downloadDao(): DownloadDao
     abstract fun favoriteDao(): FavoriteDao
     abstract fun assetRuleDao(): AssetRuleDao
+    abstract fun skippedDao(): SkippedDao
 
     companion object {
         /** v1 → v2：新增按「原文内容哈希」索引的翻译缓存表，保留旧表与全部用户数据。 */
@@ -45,9 +47,20 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v2 → v3：新增「跳过版本」表，记录每个应用在对应仓库下忽略的 Release tag。 */
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `skipped_versions` (" +
+                        "`packageName` TEXT NOT NULL, `repoFullName` TEXT NOT NULL, `tagName` TEXT NOT NULL, " +
+                        "`versionName` TEXT, `skippedAt` INTEGER NOT NULL, PRIMARY KEY(`packageName`, `repoFullName`))",
+                )
+            }
+        }
+
         fun create(context: Context): AppDatabase =
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "github_update_manager.db")
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
     }
 }

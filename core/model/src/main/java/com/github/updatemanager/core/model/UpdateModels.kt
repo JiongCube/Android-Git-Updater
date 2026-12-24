@@ -10,6 +10,7 @@ enum class UpdateStatus {
     NO_ASSET,
     UNKNOWN,
     ERROR,
+    SKIPPED,
 }
 
 @Serializable

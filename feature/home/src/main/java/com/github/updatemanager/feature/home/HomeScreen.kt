@@ -242,6 +242,8 @@ fun HomeRoute(
                         onRepo = { onOpenRepo(candidate.repoFullName) },
                         onUnbind = { viewModel.unbind(candidate) },
                         onTogglePrerelease = { viewModel.togglePrerelease(candidate) },
+                        onSkip = { viewModel.skipCurrentVersion(candidate) },
+                        onUnskip = { viewModel.unskipVersion(candidate) },
                         prereleaseEnabled = !state.refreshing,
                     )
                 }
@@ -395,6 +397,8 @@ private fun UpdateCard(
     onRepo: () -> Unit,
     onUnbind: () -> Unit,
     onTogglePrerelease: () -> Unit,
+    onSkip: () -> Unit,
+    onUnskip: () -> Unit,
     prereleaseEnabled: Boolean,
 ) {
     val (statusText, statusColor) = statusLabel(candidate.status)
@@ -467,6 +471,18 @@ private fun UpdateCard(
         if (canDownload && (download == null || download.status == DownloadStatus.FAILED)) {
             Spacer(Modifier.height(10.dp))
             GlassButton(text = if (candidate.status == UpdateStatus.PRERELEASE_AVAILABLE) "下载预发布版" else "下载更新", onClick = onDownload)
+        }
+
+        when {
+            candidate.status == UpdateStatus.SKIPPED -> {
+                Spacer(Modifier.height(2.dp))
+                GlassTextButton("取消跳过此版本", onUnskip)
+            }
+            (candidate.status == UpdateStatus.UPDATE_AVAILABLE || candidate.status == UpdateStatus.PRERELEASE_AVAILABLE) &&
+                !candidate.releaseTag.isNullOrBlank() -> {
+                Spacer(Modifier.height(2.dp))
+                GlassTextButton("跳过此版本（${candidate.releaseTag}）", onSkip)
+            }
         }
 
         Spacer(Modifier.height(2.dp))
@@ -805,4 +821,5 @@ private fun statusLabel(status: UpdateStatus): Pair<String, Color> = when (statu
     UpdateStatus.NO_ASSET -> "无 APK 附件" to Color(0xFFEA580C)
     UpdateStatus.ERROR -> "检查失败" to Color(0xFFDC2626)
     UpdateStatus.UNKNOWN -> "待确认" to Color(0xFF6B7280)
+    UpdateStatus.SKIPPED -> "已跳过" to Color(0xFF6B7280)
 }
