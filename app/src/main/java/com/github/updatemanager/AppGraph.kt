@@ -15,6 +15,7 @@ import com.github.updatemanager.core.storage.AssetRuleRepository
 import com.github.updatemanager.core.storage.BackupManager
 import com.github.updatemanager.core.storage.DownloadHistoryRepository
 import com.github.updatemanager.core.storage.FavoriteRepository
+import com.github.updatemanager.core.storage.LogStore
 import com.github.updatemanager.core.storage.ReleaseCacheRepository
 import com.github.updatemanager.core.storage.SecureStore
 import com.github.updatemanager.core.storage.SettingsStore
@@ -45,6 +46,7 @@ class AppGraph(context: Context) {
     val database: AppDatabase = AppDatabase.create(appContext)
     val settingsStore = SettingsStore(appContext)
     val secureStore = SecureStore(appContext)
+    val logStore = LogStore(appContext).also { it.initialize() }
     val mirrorRouter = MirrorRouter(MirrorSettings())
 
     private val tokenProvider = GitHubTokenProvider { secureStore.getString(SecureStore.KEY_PAT) }

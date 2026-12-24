@@ -1,7 +1,12 @@
 package com.github.updatemanager.feature.settings
 
+import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -35,6 +41,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,7 +59,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.github.updatemanager.core.model.LogEntry
+import com.github.updatemanager.core.model.LogLevel
 import com.github.updatemanager.core.model.MirrorHealth
 import com.github.updatemanager.core.model.MirrorKind
 import com.github.updatemanager.core.model.MirrorProbeResult
@@ -68,11 +80,58 @@ import com.github.updatemanager.ui.theme.GlassTierResolver
 import com.github.updatemanager.ui.theme.GlassTopBar
 import com.github.updatemanager.ui.theme.ResolvedGlassTier
 import com.github.updatemanager.ui.theme.SectionLabel
+import com.github.updatemanager.ui.theme.formatBytes
+import com.github.updatemanager.ui.theme.formatEpochDate
 
 @Composable
 fun SettingsRoute(viewModel: SettingsViewModel, onBack: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+
+    var notificationsGranted by remember { mutableStateOf(hasNotificationPermission(context)) }
+    var canInstallPackages by remember { mutableStateOf(context.packageManager.canRequestPackageInstalls()) }
+    var notificationDeniedOnce by remember { mutableStateOf(false) }
+    var showTranslationCache by remember { mutableStateOf(false) }
+    var showDownloadFiles by remember { mutableStateOf(false) }
+    var showLogs by remember { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        notificationsGranted = granted
+        if (!granted) notificationDeniedOnce = true
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notificationsGranted = hasNotificationPermission(context)
+                canInstallPackages = context.packageManager.canRequestPackageInstalls()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val requestNotifications: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationDeniedOnce) {
+            runCatching { notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        } else {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+        }
+    }
+    val openInstallSettings: () -> Unit = {
+        runCatching {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+    }
 
     LaunchedEffect(state.message) {
         val message = state.message
@@ -113,6 +172,14 @@ fun SettingsRoute(viewModel: SettingsViewModel, onBack: () -> Unit) {
             ) {
                 item(key = "theme") { ThemeSection(state, viewModel) }
                 item(key = "auth") { AuthSection(state, viewModel) }
+                item(key = "permissions") {
+                    PermissionsSection(
+                        notificationsGranted = notificationsGranted,
+                        canInstallPackages = canInstallPackages,
+                        onRequestNotifications = requestNotifications,
+                        onOpenInstallSettings = openInstallSettings,
+                    )
+                }
                 item(key = "mirror") { MirrorSection(state, viewModel) }
                 item(key = "translate") { TranslateSection(state, viewModel) }
                 item(key = "strategy") { StrategySection(state, viewModel) }
@@ -121,6 +188,21 @@ fun SettingsRoute(viewModel: SettingsViewModel, onBack: () -> Unit) {
                         state = state,
                         onChooseDir = { dirPicker.launch(null) },
                         onResetDir = { viewModel.setDownloadDir(null) },
+                    )
+                }
+                item(key = "cache") {
+                    CacheSection(
+                        state = state,
+                        viewModel = viewModel,
+                        onShowTranslations = { showTranslationCache = true },
+                        onShowFiles = { showDownloadFiles = true },
+                    )
+                }
+                item(key = "logs") {
+                    LogsSection(
+                        state = state,
+                        viewModel = viewModel,
+                        onShowLogs = { showLogs = true },
                     )
                 }
                 item(key = "data") {
@@ -220,6 +302,136 @@ fun SettingsRoute(viewModel: SettingsViewModel, onBack: () -> Unit) {
                 }) { Text("导入") }
             },
             dismissButton = { TextButton(onClick = { showImportObtainium = false }) { Text("取消") } },
+        )
+    }
+    if (showTranslationCache) {
+        AlertDialog(
+            onDismissRequest = { showTranslationCache = false },
+            title = { Text("译文缓存（${state.translationCacheCount} 条）") },
+            text = {
+                if (state.translationCacheItems.isEmpty()) {
+                    Text("暂无缓存译文", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 380.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(
+                            state.translationCacheItems,
+                            key = { it.contentHash + it.language + it.engine },
+                        ) { item ->
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    GlassPill(item.engine, MaterialTheme.colorScheme.primary)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        "${item.language} · ${formatEpochDate(item.createdAt)} · 原文 ${item.sourceLength} 字符",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    GlassTextButton("删除", {
+                                        viewModel.deleteTranslationCacheItem(item.contentHash, item.language)
+                                    })
+                                }
+                                Text(
+                                    item.preview.ifBlank { item.text.take(60) },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.clearTranslationCache()
+                    showTranslationCache = false
+                }) { Text("清空全部") }
+            },
+            dismissButton = { TextButton(onClick = { showTranslationCache = false }) { Text("关闭") } },
+        )
+    }
+
+    if (showDownloadFiles) {
+        AlertDialog(
+            onDismissRequest = { showDownloadFiles = false },
+            title = { Text("下载缓存文件（${state.downloadFiles.size} 个）") },
+            text = {
+                if (state.downloadFiles.isEmpty()) {
+                    Text("暂无下载文件", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 380.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(state.downloadFiles, key = { it.path }) { file ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        file.name,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        "${formatBytes(file.sizeBytes)} · ${formatEpochDate(file.lastModified)}" + if (file.isPartial) " · 未完成" else "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                GlassTextButton("删除", { viewModel.deleteDownloadFile(file.path) })
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.clearDownloadFiles()
+                    showDownloadFiles = false
+                }) { Text("清空全部") }
+            },
+            dismissButton = { TextButton(onClick = { showDownloadFiles = false }) { Text("关闭") } },
+        )
+    }
+
+    if (showLogs) {
+        val clipboard = LocalClipboardManager.current
+        AlertDialog(
+            onDismissRequest = { showLogs = false },
+            title = { Text("运行日志（最近 ${minOf(300, state.logs.size)} 条）") },
+            text = {
+                if (state.logs.isEmpty()) {
+                    Text("暂无日志", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 400.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        items(state.logs.takeLast(300).reversed()) { entry ->
+                            Text(
+                                text = entry.formatFull(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = logColor(entry.level),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(viewModel.exportLogsText()))
+                    Toast.makeText(context, "日志已复制到剪贴板", Toast.LENGTH_SHORT).show()
+                }) { Text("复制全部") }
+            },
+            dismissButton = { TextButton(onClick = { showLogs = false }) { Text("关闭") } },
         )
     }
 }
@@ -444,7 +656,7 @@ private fun TranslateSection(state: SettingsUiState, viewModel: SettingsViewMode
         }
         Spacer(Modifier.height(4.dp))
         Text(
-            "降级顺序：Azure → Google Cloud Translation → 自定义端点 → 离线 Opus-MT → ML Kit（未配置或无 Key 的引擎自动跳过）。译文按 release + 语言 + 引擎缓存到本地。",
+            "降级顺序：Azure → Google Cloud Translation → 自定义端点 → 离线 Opus-MT → ML Kit（未配置或无 Key 的引擎自动跳过）。译文按「原文内容 SHA-256 + 语言 + 引擎」持久化缓存，相同内容再次翻译直接复用、无需联网；可在「缓存管理」查看与清理。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -664,4 +876,189 @@ private fun StorageSection(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+@Composable
+private fun PermissionsSection(
+    notificationsGranted: Boolean,
+    canInstallPackages: Boolean,
+    onRequestNotifications: () -> Unit,
+    onOpenInstallSettings: () -> Unit,
+) {
+    GlassCard {
+        SectionTitle("权限", "通知与安装未知应用；首页会自动弹窗引导，也可随时在这里重新授权")
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("通知权限", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    if (notificationsGranted) "已授权：可显示下载进度与完成通知" else "未授权：下载进度通知不可见",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (notificationsGranted) {
+                GlassPill("已授权", Color(0xFF16A34A))
+            } else {
+                GlassButton("允许通知", onRequestNotifications, primary = false)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("安装未知应用", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    if (canInstallPackages) "已授权：可调起系统安装器更新 APK" else "未授权：无法调起系统安装器",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (canInstallPackages) {
+                GlassPill("已授权", Color(0xFF16A34A))
+            } else {
+                GlassButton("去授权", onOpenInstallSettings, primary = false)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CacheSection(
+    state: SettingsUiState,
+    viewModel: SettingsViewModel,
+    onShowTranslations: () -> Unit,
+    onShowFiles: () -> Unit,
+) {
+    val filesBytes = state.downloadFiles.sumOf { it.sizeBytes }
+    GlassCard {
+        SectionTitle("缓存管理", "查看与清理本地缓存；清理不影响已关注的仓库与应用绑定")
+        Spacer(Modifier.height(8.dp))
+        CacheRow(
+            title = "Release 缓存",
+            summary = "${state.releaseCacheCount} 个仓库 · ${formatBytes(state.releaseCacheBytes)}",
+            onClear = viewModel::clearReleaseCache,
+            clearEnabled = state.releaseCacheCount > 0,
+        )
+        CacheRow(
+            title = "译文缓存",
+            summary = "${state.translationCacheCount} 条 · 相同原文再次翻译无需联网",
+            onView = onShowTranslations,
+            viewEnabled = state.translationCacheCount > 0,
+            onClear = viewModel::clearTranslationCache,
+            clearEnabled = state.translationCacheCount > 0,
+        )
+        CacheRow(
+            title = "下载文件",
+            summary = "${state.downloadFiles.size} 个 · ${formatBytes(filesBytes)}（仅应用下载目录，不含自定义目录副本）",
+            onView = onShowFiles,
+            viewEnabled = state.downloadFiles.isNotEmpty(),
+            onClear = viewModel::clearDownloadFiles,
+            clearEnabled = state.downloadFiles.isNotEmpty(),
+        )
+        CacheRow(
+            title = "下载历史",
+            summary = "${state.downloadHistoryCount} 条",
+            onClear = viewModel::clearDownloadHistory,
+            clearEnabled = state.downloadHistoryCount > 0,
+        )
+        CacheRow(
+            title = "签名指纹库",
+            summary = "${state.signatureCount} 条 · 用于比对下载 APK 的签名一致性",
+            onClear = viewModel::clearSignatures,
+            clearEnabled = state.signatureCount > 0,
+        )
+        CacheRow(
+            title = "日志",
+            summary = "${state.logs.size} 条内存日志 · 文件 ${formatBytes(state.logFileBytes)}",
+            onClear = viewModel::clearLogs,
+            clearEnabled = state.logs.isNotEmpty(),
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            GlassButton("刷新统计", viewModel::refreshCacheStats, primary = false)
+            GlassButton("一键清空缓存", viewModel::clearCaches, primary = false)
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "一键清空会清理 Release 缓存、译文缓存、应用下载目录文件与下载历史；签名指纹库与日志单独管理。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun CacheRow(
+    title: String,
+    summary: String,
+    onView: (() -> Unit)? = null,
+    viewEnabled: Boolean = true,
+    onClear: (() -> Unit)? = null,
+    clearEnabled: Boolean = true,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+            Text(
+                summary,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (onView != null) {
+            GlassTextButton("查看", onView, enabled = viewEnabled)
+        }
+        if (onClear != null) {
+            GlassTextButton("清空", onClear, enabled = clearEnabled)
+        }
+    }
+}
+
+@Composable
+private fun LogsSection(state: SettingsUiState, viewModel: SettingsViewModel, onShowLogs: () -> Unit) {
+    GlassCard {
+        SectionTitle("运行日志", "记录网络、镜像测速、下载、安装校验、翻译与缓存清理等关键事件；不会记录 PAT / API Key 等任何密钥")
+        Spacer(Modifier.height(8.dp))
+        if (state.logs.isEmpty()) {
+            Text("暂无日志", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            state.logs.takeLast(5).reversed().forEach { entry ->
+                Text(
+                    text = entry.formatLine(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = logColor(entry.level),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "共 ${state.logs.size} 条 · 日志文件 ${formatBytes(state.logFileBytes)}（512KB 轮转）",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            GlassButton("查看全部日志", onShowLogs, primary = false)
+            GlassButton("刷新", viewModel::refreshCacheStats, primary = false)
+        }
+    }
+}
+
+private fun logColor(level: LogLevel): Color = when (level) {
+    LogLevel.ERROR -> Color(0xFFDC2626)
+    LogLevel.WARN -> Color(0xFFD97706)
+    LogLevel.INFO -> Color(0xFF2563EB)
+    LogLevel.DEBUG -> Color(0xFF6B7280)
+}
+
+private fun hasNotificationPermission(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+    return context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 }

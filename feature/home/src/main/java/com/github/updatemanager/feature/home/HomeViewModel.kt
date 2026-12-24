@@ -10,6 +10,7 @@ import com.github.updatemanager.core.download.DownloadCenter
 import com.github.updatemanager.core.download.DownloadRequest
 import com.github.updatemanager.core.download.startDownloadNotification
 import com.github.updatemanager.core.model.AppBinding
+import com.github.updatemanager.core.model.AppLogger
 import com.github.updatemanager.core.model.DownloadProgress
 import com.github.updatemanager.core.model.DownloadStatus
 import com.github.updatemanager.core.model.InstalledApp
@@ -114,6 +115,7 @@ class HomeViewModel(
     fun refresh(forceRefresh: Boolean = true) {
         if (_state.value.refreshing) return
         viewModelScope.launch {
+            AppLogger.info("Home", "开始检查更新", if (forceRefresh) "强制刷新网络数据" else "优先使用本地缓存")
             _state.update { it.copy(loading = it.candidates.isEmpty(), refreshing = true, error = null) }
             try {
                 val installed = scanner.scan(includeSystem = false)
@@ -169,6 +171,7 @@ class HomeViewModel(
                 }
                 // 固定按应用名排序：切换预发布开关时不改变卡片位置，避免界面跳动
                 val sorted = candidates.sortedBy { it.appLabel.lowercase() }
+                AppLogger.info("Home", "检查更新完成", "绑定 ${bindings.size} 个应用，可更新 ${sorted.count { it.status == UpdateStatus.UPDATE_AVAILABLE || it.status == UpdateStatus.PRERELEASE_AVAILABLE }} 个${if (firstError != null) "，部分失败：$firstError" else ""}")
                 _state.update {
                     it.copy(
                         candidates = sorted,
@@ -181,6 +184,7 @@ class HomeViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                AppLogger.error("Home", "检查更新失败", e)
                 _state.update {
                     it.copy(loading = false, refreshing = false, error = e.message ?: "检查更新失败")
                 }
@@ -227,6 +231,7 @@ class HomeViewModel(
             _state.update { it.copy(bindError = "地址无法识别，请输入 owner/repo、@owner/repo 或完整 GitHub 链接") }
             return
         }
+        AppLogger.info("Home", "绑定应用到仓库", "${app.packageName} -> ${ref.fullName}, 含预发布=${_state.value.bindIncludePrerelease}")
         viewModelScope.launch {
             watchRepo.bind(app, ref, _state.value.bindIncludePrerelease)
             _state.update {
@@ -259,6 +264,7 @@ class HomeViewModel(
                 },
             )
         }
+        AppLogger.info("Home", "切换预发布开关：${candidate.appLabel}", "includePrerelease=$next")
         viewModelScope.launch {
             watchRepo.setIncludePrerelease(candidate.repoFullName, next)
             _state.update {
@@ -323,11 +329,13 @@ class HomeViewModel(
         when (prompt.status) {
             PromptStatus.READY -> {
                 if (!helper.canInstallPackages()) {
+                    AppLogger.warn("Install", "缺少安装未知应用权限，跳转授权页")
                     helper.openInstallPermissionSettings()
                     _state.update { it.copy(message = "请先允许本应用「安装未知应用」，返回后再点击安装") }
                     return
                 }
                 val launched = helper.install(File(prompt.apkPath))
+                AppLogger.info("Install", "调起系统安装器", "apk=${prompt.appLabel} ${prompt.apkVersionName} (${prompt.apkVersionCode}), launched=$launched")
                 _state.update {
                     it.copy(
                         message = if (launched) "已调起系统安装器" else "无法调起系统安装器",
@@ -455,6 +463,11 @@ class HomeViewModel(
                     if (verdict == SignatureVerdict.NEW) "首次记录该应用的签名指纹。" else "签名指纹与历史记录一致。",
             )
         }
+        AppLogger.info(
+            "Install",
+            "APK 校验结果：${prompt.status.name}",
+            "${prompt.packageName} ${prompt.apkVersionName}（versionCode=${prompt.apkVersionCode}），签名=${prompt.signatureVerdict.name}",
+        )
         _state.update { it.copy(installPrompt = prompt) }
     }
 

@@ -1,14 +1,10 @@
 package com.github.updatemanager
 
-import android.Manifest
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -34,14 +30,9 @@ import com.github.updatemanager.ui.theme.AppHazeHost
 
 class MainActivity : ComponentActivity() {
 
-    private val notificationPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { /* 通知权限仅影响下载进度通知的可见性，拒绝也不影响功能 */ }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        requestNotificationPermissionIfNeeded()
         val graph = (application as UpdateManagerApp).graph
         setContent {
             val themeConfig by graph.settingsStore.themeConfig.collectAsStateWithLifecycle(initialValue = ThemeConfig.default())
@@ -51,13 +42,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            runCatching { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
-        }
-    }
 }
 
 @Composable
@@ -166,6 +150,8 @@ private fun AppNavHost(graph: AppGraph) {
                             mirrorRouter = graph.mirrorRouter,
                             backupManager = graph.backupManager,
                             db = graph.database,
+                            downloadManager = graph.downloadManager,
+                            logStore = graph.logStore,
                         )
                     }
                 },

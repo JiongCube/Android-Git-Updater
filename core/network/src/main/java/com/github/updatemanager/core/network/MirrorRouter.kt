@@ -1,5 +1,6 @@
 package com.github.updatemanager.core.network
 
+import com.github.updatemanager.core.model.AppLogger
 import com.github.updatemanager.core.model.MirrorHealth
 import com.github.updatemanager.core.model.MirrorKind
 import com.github.updatemanager.core.model.MirrorSettings
@@ -89,6 +90,7 @@ class MirrorRouter(initialSettings: MirrorSettings = MirrorSettings()) {
     }
 
     fun recordFailure(endpoint: MirrorEndpoint, kind: MirrorKind, error: String) {
+        AppLogger.warn("Mirror", "端点请求失败：${endpoint.mirrorName}（$kind）", error)
         val key = key(kind, endpoint.mirrorId)
         val now = System.currentTimeMillis()
         val updated = _health.value.toMutableMap()
