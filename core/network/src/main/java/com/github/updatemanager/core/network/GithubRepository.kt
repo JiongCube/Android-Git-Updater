@@ -1,0 +1,226 @@
+package com.github.updatemanager.core.network
+
+import com.github.updatemanager.core.model.ContributorInfo
+import com.github.updatemanager.core.model.ForkInfo
+import com.github.updatemanager.core.model.GitHubUser
+import com.github.updatemanager.core.model.IssueInfo
+import com.github.updatemanager.core.model.MirrorKind
+import com.github.updatemanager.core.model.ReadmeInfo
+import com.github.updatemanager.core.model.ReleaseInfo
+import com.github.updatemanager.core.model.RepoRef
+import com.github.updatemanager.core.model.RepoSummary
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Headers
+import retrofit2.HttpException
+import retrofit2.Response
+import java.io.IOException
+import java.util.Base64
+
+data class CachedReleases(
+    val releases: List<ReleaseInfo>,
+    val etag: String?,
+    val fetchedAt: Long,
+)
+
+/** 由核心存储层实现，网络层只依赖这个接口以保持分层清晰。 */
+interface ReleaseCacheStore {
+    suspend fun getCachedReleases(repoFullName: String): CachedReleases?
+    suspend fun putCachedReleases(repoFullName: String, etag: String?, releases: List<ReleaseInfo>)
+}
+
+interface GithubRepository {
+    suspend fun getRepo(ref: RepoRef): RepoSummary
+    suspend fun getReleases(ref: RepoRef, forceRefresh: Boolean = false): List<ReleaseInfo>
+    suspend fun getLatestRelease(ref: RepoRef): ReleaseInfo
+    suspend fun getReadme(ref: RepoRef): ReadmeInfo
+    suspend fun getForks(ref: RepoRef, page: Int = 1): List<ForkInfo>
+    suspend fun getContributors(ref: RepoRef): List<ContributorInfo>
+    suspend fun getIssues(ref: RepoRef, page: Int = 1): List<IssueInfo>
+    suspend fun getCurrentUser(): GitHubUser
+    val mirrorRouter: MirrorRouter
+}
+
+class DefaultGithubRepository(
+    private val api: GitHubApi,
+    override val mirrorRouter: MirrorRouter,
+    private val apiBaseUrl: String = DEFAULT_API_BASE,
+    private val cacheStore: ReleaseCacheStore? = null,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+) : GithubRepository {
+
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    override suspend fun getRepo(ref: RepoRef): RepoSummary =
+        request("/repos/${ref.owner}/${ref.name}") { api.getRepo(it) }
+
+    override suspend fun getReleases(ref: RepoRef, forceRefresh: Boolean): List<ReleaseInfo> {
+        val cached = cacheStore?.getCachedReleases(ref.fullName)
+        if (!forceRefresh && cached != null && clock() - cached.fetchedAt < CACHE_TTL_MS) {
+            return cached.releases
+        }
+        return try {
+            val first = fetchReleasesPage(ref, 1, cached?.etag)
+            if (first.notModified) {
+                cached?.releases ?: emptyList()
+            } else {
+                val all = first.items.toMutableList()
+                var page = 2
+                while (first.items.size >= PAGE_SIZE && page <= MAX_PAGES) {
+                    val next = fetchReleasesPage(ref, page, null)
+                    if (next.notModified || next.items.isEmpty()) break
+                    all += next.items
+                    if (next.items.size < PAGE_SIZE) break
+                    page++
+                }
+                cacheStore?.putCachedReleases(ref.fullName, first.etag, all)
+                all
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            // 网络失败时降级为缓存内容（离线可看更新日志）
+            if (cached != null) cached.releases else throw mapThrowable(e)
+        }
+    }
+
+    override suspend fun getLatestRelease(ref: RepoRef): ReleaseInfo =
+        request("/repos/${ref.owner}/${ref.name}/releases/latest") { api.getLatestRelease(it) }
+
+    override suspend fun getReadme(ref: RepoRef): ReadmeInfo {
+        val payload = request("/repos/${ref.owner}/${ref.name}/readme") { api.getReadme(it) }
+        val markdown = if (payload.encoding.equals("base64", ignoreCase = true) && payload.content.isNotBlank()) {
+            runCatching {
+                String(Base64.getMimeDecoder().decode(payload.content), Charsets.UTF_8)
+            }.getOrDefault("")
+        } else {
+            ""
+        }
+        val text = markdown.ifBlank { "_README 内容为空或体积过大，无法在应用内展示，请打开仓库主页查看。_" }
+        return ReadmeInfo(
+            repoFullName = ref.fullName,
+            markdown = text,
+            htmlUrl = payload.htmlUrl.ifBlank { "${ref.htmlUrl}#readme" },
+        )
+    }
+
+    override suspend fun getForks(ref: RepoRef, page: Int): List<ForkInfo> =
+        request("/repos/${ref.owner}/${ref.name}/forks?per_page=30&page=$page&sort=newest") { api.listForks(it) }
+
+    override suspend fun getContributors(ref: RepoRef): List<ContributorInfo> =
+        request("/repos/${ref.owner}/${ref.name}/contributors?per_page=50") { api.listContributors(it) }
+
+    override suspend fun getIssues(ref: RepoRef, page: Int): List<IssueInfo> =
+        request("/repos/${ref.owner}/${ref.name}/issues?state=all&per_page=30&page=$page") { api.listIssues(it) }
+
+    override suspend fun getCurrentUser(): GitHubUser = request("/user") { api.getCurrentUser(it) }
+
+    private data class ReleasesPage(
+        val items: List<ReleaseInfo>,
+        val etag: String?,
+        val notModified: Boolean,
+    )
+
+    private suspend fun fetchReleasesPage(ref: RepoRef, page: Int, etag: String?): ReleasesPage {
+        val path = "/repos/${ref.owner}/${ref.name}/releases?per_page=$PAGE_SIZE&page=$page"
+        val endpoints = mirrorRouter.endpoints(MirrorKind.API, apiBaseUrl + path)
+        var lastError: Throwable? = null
+        for (endpoint in endpoints) {
+            val started = clock()
+            try {
+                val response: Response<List<ReleaseInfo>> = api.listReleases(endpoint.url, etag)
+                val latency = clock() - started
+                when {
+                    response.code() == 304 -> {
+                        mirrorRouter.recordSuccess(endpoint, MirrorKind.API, latency)
+                        return ReleasesPage(emptyList(), etag, notModified = true)
+                    }
+                    response.isSuccessful -> {
+                        mirrorRouter.recordSuccess(endpoint, MirrorKind.API, latency)
+                        return ReleasesPage(
+                            items = response.body().orEmpty(),
+                            etag = response.headers()["ETag"],
+                            notModified = false,
+                        )
+                    }
+                    else -> {
+                        val error = buildHttpError(response.code(), response.headers(), response.errorBody()?.string())
+                        mirrorRouter.recordFailure(endpoint, MirrorKind.API, error.message)
+                        if (!error.retryable || error.rateLimited) throw error
+                        lastError = error
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                // GithubException 也继承 IOException，这里区分处理
+                if (e is GithubException && (!e.retryable || e.rateLimited)) throw e
+                val mapped = if (e is GithubException) e else GithubException.network(e)
+                mirrorRouter.recordFailure(endpoint, MirrorKind.API, mapped.message)
+                lastError = mapped
+            }
+        }
+        throw lastError ?: GithubException(-1, "没有可用的 GitHub API 地址")
+    }
+
+    private suspend fun <T> request(path: String, block: suspend (String) -> T): T {
+        val endpoints = mirrorRouter.endpoints(MirrorKind.API, apiBaseUrl + path)
+        var lastError: Throwable? = null
+        for (endpoint in endpoints) {
+            val started = clock()
+            try {
+                val result = block(endpoint.url)
+                mirrorRouter.recordSuccess(endpoint, MirrorKind.API, clock() - started)
+                return result
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: HttpException) {
+                val error = buildHttpError(
+                    code = e.code(),
+                    headers = e.response()?.headers(),
+                    errorBody = e.response()?.errorBody()?.string(),
+                )
+                mirrorRouter.recordFailure(endpoint, MirrorKind.API, error.message)
+                if (!error.retryable || error.rateLimited) throw error
+                lastError = error
+            } catch (e: IOException) {
+                val mapped = GithubException.network(e)
+                mirrorRouter.recordFailure(endpoint, MirrorKind.API, mapped.message)
+                lastError = mapped
+            }
+        }
+        throw lastError ?: GithubException(-1, "没有可用的 GitHub API 地址")
+    }
+
+    private fun buildHttpError(code: Int, headers: Headers?, errorBody: String?): GithubException {
+        val remaining = headers?.get("x-ratelimit-remaining")?.toIntOrNull()
+        val reset = headers?.get("x-ratelimit-reset")?.toLongOrNull()
+        val rawMessage = errorBody?.let { body ->
+            runCatching {
+                json.parseToJsonElement(body).jsonObject["message"]?.jsonPrimitive?.contentOrNull
+            }.getOrNull()
+        }
+        val rateLimited = (code == 403 || code == 429) &&
+            (remaining == 0 || rawMessage?.contains("rate limit", ignoreCase = true) == true)
+        val message = ErrorMessages.userFacing(code, rawMessage ?: "HTTP $code", rateLimited, reset)
+        return GithubException(code, message, rateLimited, remaining, reset)
+    }
+
+    private fun mapThrowable(t: Throwable): Throwable = when (t) {
+        is CancellationException -> t
+        is GithubException -> t
+        is HttpException -> buildHttpError(t.code(), t.response()?.headers(), t.response()?.errorBody()?.string())
+        is IOException -> GithubException.network(t)
+        else -> GithubException(-1, t.message ?: t.javaClass.simpleName)
+    }
+
+    companion object {
+        const val DEFAULT_API_BASE = "https://api.github.com"
+        const val PAGE_SIZE = 100
+        const val MAX_PAGES = 5
+        const val CACHE_TTL_MS = 10 * 60 * 1000L
+    }
+}

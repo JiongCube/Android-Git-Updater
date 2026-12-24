@@ -1,0 +1,176 @@
+package com.github.updatemanager
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation.NavType
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
+import com.github.updatemanager.core.model.ThemeConfig
+import com.github.updatemanager.feature.detail.VersionDetailRoute
+import com.github.updatemanager.feature.detail.VersionDetailViewModel
+import com.github.updatemanager.feature.home.HomeRoute
+import com.github.updatemanager.feature.home.HomeViewModel
+import com.github.updatemanager.feature.repo.RepoBrowserRoute
+import com.github.updatemanager.feature.repo.RepoBrowserViewModel
+import com.github.updatemanager.feature.repo.RepoTab
+import com.github.updatemanager.feature.settings.SettingsRoute
+import com.github.updatemanager.feature.settings.SettingsViewModel
+import com.github.updatemanager.ui.theme.AppHazeHost
+
+class MainActivity : ComponentActivity() {
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { /* 通知权限仅影响下载进度通知的可见性，拒绝也不影响功能 */ }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        requestNotificationPermissionIfNeeded()
+        val graph = (application as UpdateManagerApp).graph
+        setContent {
+            val themeConfig by graph.settingsStore.themeConfig.collectAsStateWithLifecycle(initialValue = ThemeConfig.default())
+            AppHazeHost(themeConfig) {
+                AppNavHost(graph)
+            }
+        }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            runCatching { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        }
+    }
+}
+
+@Composable
+private fun AppNavHost(graph: AppGraph) {
+    val navController = rememberNavController()
+    NavHost(navController = navController, startDestination = "home") {
+        composable("home") {
+            val viewModel: HomeViewModel = viewModel(
+                factory = viewModelFactory {
+                    initializer {
+                        HomeViewModel(
+                            appContext = graph.appContext,
+                            scanner = graph.scanner,
+                            inspector = graph.inspector,
+                            watchRepo = graph.watchRepo,
+                            github = graph.github,
+                            signatureRepo = graph.signatureRepo,
+                            assetRuleRepo = graph.assetRuleRepo,
+                        )
+                    }
+                },
+            )
+            HomeRoute(
+                viewModel = viewModel,
+                onOpenDetail = { repo, pkg ->
+                    navController.navigate("detail?repo=${Uri.encode(repo)}&pkg=${Uri.encode(pkg)}")
+                },
+                onOpenRepo = { repo -> navController.navigate("repo?repo=${Uri.encode(repo)}") },
+                onOpenSettings = { navController.navigate("settings") },
+            )
+        }
+
+        composable(
+            route = "detail?repo={repo}&pkg={pkg}",
+            arguments = listOf(
+                navArgument("repo") { type = NavType.StringType; defaultValue = "" },
+                navArgument("pkg") { type = NavType.StringType; defaultValue = "" },
+            ),
+        ) { entry ->
+            val repo = entry.arguments?.getString("repo").orEmpty()
+            val pkg = entry.arguments?.getString("pkg").orEmpty()
+            val viewModel: VersionDetailViewModel = viewModel(
+                factory = viewModelFactory {
+                    initializer {
+                        VersionDetailViewModel(
+                            appContext = graph.appContext,
+                            repoFullName = repo,
+                            packageName = pkg,
+                            github = graph.github,
+                            scanner = graph.scanner,
+                            inspector = graph.inspector,
+                            watchRepo = graph.watchRepo,
+                            assetRuleRepo = graph.assetRuleRepo,
+                            settingsStore = graph.settingsStore,
+                            translationManager = graph.translationManager,
+                        )
+                    }
+                },
+            )
+            VersionDetailRoute(
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() },
+                onOpenRepo = { repoFullName -> navController.navigate("repo?repo=${Uri.encode(repoFullName)}") },
+                onOpenReadme = { repoFullName -> navController.navigate("repo?repo=${Uri.encode(repoFullName)}&tab=README") },
+            )
+        }
+
+        composable(
+            route = "repo?repo={repo}&tab={tab}",
+            arguments = listOf(
+                navArgument("repo") { type = NavType.StringType; defaultValue = "" },
+                navArgument("tab") { type = NavType.StringType; defaultValue = RepoTab.OVERVIEW.name },
+            ),
+        ) { entry ->
+            val repo = entry.arguments?.getString("repo").orEmpty()
+            val tabName = entry.arguments?.getString("tab").orEmpty()
+            val initialTab = runCatching { RepoTab.valueOf(tabName) }.getOrDefault(RepoTab.OVERVIEW)
+            val viewModel: RepoBrowserViewModel = viewModel(
+                factory = viewModelFactory {
+                    initializer {
+                        RepoBrowserViewModel(
+                            repoFullName = repo,
+                            github = graph.github,
+                            favoriteRepo = graph.favoriteRepo,
+                            initialTab = initialTab,
+                        )
+                    }
+                },
+            )
+            RepoBrowserRoute(
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() },
+                onOpenReleaseDetail = { repoFullName ->
+                    navController.navigate("detail?repo=${Uri.encode(repoFullName)}&pkg=")
+                },
+            )
+        }
+
+        composable("settings") {
+            val viewModel: SettingsViewModel = viewModel(
+                factory = viewModelFactory {
+                    initializer {
+                        SettingsViewModel(
+                            settingsStore = graph.settingsStore,
+                            secureStore = graph.secureStore,
+                            mirrorRouter = graph.mirrorRouter,
+                            backupManager = graph.backupManager,
+                            db = graph.database,
+                        )
+                    }
+                },
+            )
+            SettingsRoute(viewModel = viewModel, onBack = { navController.popBackStack() })
+        }
+    }
+}

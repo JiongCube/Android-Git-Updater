@@ -1,0 +1,35 @@
+package com.github.updatemanager.core.model
+
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class TranslateEngine { AUTO, AZURE, GOOGLE, LIBRE, OFFLINE_OPUS, ML_KIT }
+
+@Serializable
+data class TranslatorConfig(
+    val preferred: TranslateEngine = TranslateEngine.AUTO,
+    val targetLanguage: String = "zh-Hans",
+    val azureEndpoint: String = "https://api.cognitive.microsofttranslator.com",
+    val azureRegion: String = "",
+    val customEndpoint: String = "",
+)
+
+data class TranslationResult(
+    val text: String,
+    val engine: TranslateEngine,
+    val cached: Boolean = false,
+    val detectedLanguage: String? = null,
+)
+
+@Serializable
+sealed interface AuthMode {
+    @Serializable
+    data object Anonymous : AuthMode
+
+    @Serializable
+    data class Pat(val token: String) : AuthMode
+
+    /** 预留接口：当前版本不实现 Device Flow，不内置 clientId。 */
+    @Serializable
+    data class OAuthDeviceFlow(val clientId: String) : AuthMode
+}

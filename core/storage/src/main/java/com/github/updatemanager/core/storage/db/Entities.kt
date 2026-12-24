@@ -1,0 +1,93 @@
+package com.github.updatemanager.core.storage.db
+
+import androidx.room.Entity
+import androidx.room.PrimaryKey
+import kotlinx.serialization.Serializable
+
+@Serializable
+@Entity(tableName = "watched_repos")
+data class WatchedRepoEntity(
+    @PrimaryKey val repoFullName: String,
+    val owner: String,
+    val name: String,
+    val includePrerelease: Boolean = false,
+    val addedAt: Long = 0L,
+    val lastCheckedAt: Long? = null,
+    val lastError: String? = null,
+)
+
+@Serializable
+@Entity(tableName = "app_bindings")
+data class AppBindingEntity(
+    @PrimaryKey val packageName: String,
+    val repoFullName: String,
+    val appLabel: String = "",
+    val installedVersionName: String = "",
+    val installedVersionCode: Long = 0L,
+    val signerSha256: String? = null,
+    val updatedAt: Long = 0L,
+)
+
+@Serializable
+@Entity(tableName = "release_cache")
+data class ReleaseCacheEntity(
+    @PrimaryKey val repoFullName: String,
+    val releasesJson: String,
+    val etag: String? = null,
+    val fetchedAt: Long = 0L,
+)
+
+@Serializable
+@Entity(tableName = "signatures", primaryKeys = ["packageName", "signerSha256"])
+data class SignatureEntity(
+    val packageName: String,
+    val signerSha256: String,
+    val firstSeenAt: Long = 0L,
+    val lastSeenAt: Long = 0L,
+    val source: String = "",
+)
+
+@Serializable
+@Entity(tableName = "translation_cache", primaryKeys = ["releaseId", "language", "engine"])
+data class TranslationCacheEntity(
+    val releaseId: Long,
+    val language: String,
+    val engine: String,
+    val text: String,
+    val createdAt: Long = 0L,
+)
+
+@Serializable
+@Entity(tableName = "download_history")
+data class DownloadRecordEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val packageName: String = "",
+    val repoFullName: String = "",
+    val versionName: String = "",
+    val versionCode: Long = 0L,
+    val assetName: String = "",
+    val filePath: String = "",
+    val sizeBytes: Long = 0L,
+    val sha256: String? = null,
+    val completedAt: Long = 0L,
+)
+
+@Serializable
+@Entity(tableName = "favorite_repos")
+data class FavoriteRepoEntity(
+    @PrimaryKey val repoFullName: String,
+    val note: String = "",
+    val groupLabel: String = "",
+    val createdAt: Long = 0L,
+)
+
+@Serializable
+@Entity(tableName = "asset_rules")
+data class AssetRuleEntity(
+    @PrimaryKey val id: String,
+    val label: String = "",
+    val repoPattern: String = ".*",
+    val assetPattern: String = "",
+    val excludePattern: String = "",
+    val builtIn: Boolean = false,
+)

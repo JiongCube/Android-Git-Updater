@@ -1,0 +1,366 @@
+package com.github.updatemanager.feature.settings
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.github.updatemanager.core.model.MirrorConfig
+import com.github.updatemanager.core.model.MirrorHealth
+import com.github.updatemanager.core.model.MirrorKind
+import com.github.updatemanager.core.model.MirrorProbeResult
+import com.github.updatemanager.core.model.MirrorSettings
+import com.github.updatemanager.core.model.ThemeConfig
+import com.github.updatemanager.core.model.TranslatorConfig
+import com.github.updatemanager.core.network.MirrorRouter
+import com.github.updatemanager.core.network.MirrorSpeedTester
+import com.github.updatemanager.core.storage.AssetRuleRepository
+import com.github.updatemanager.core.storage.BackupManager
+import com.github.updatemanager.core.storage.ReleaseCacheRepository
+import com.github.updatemanager.core.storage.SecureStore
+import com.github.updatemanager.core.storage.SettingsStore
+import com.github.updatemanager.core.storage.TranslationCacheRepository
+import com.github.updatemanager.core.storage.db.AppDatabase
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class SettingsUiState(
+    val theme: ThemeConfig = ThemeConfig.default(),
+    val mirrorSettings: MirrorSettings = MirrorSettings(),
+    val translator: TranslatorConfig = TranslatorConfig(),
+    val includePrereleaseDefault: Boolean = false,
+    val hasPat: Boolean = false,
+    val patHint: String = "",
+    val hasAzureKey: Boolean = false,
+    val azureKeyHint: String = "",
+    val hasGoogleKey: Boolean = false,
+    val googleKeyHint: String = "",
+    val hasCustomKey: Boolean = false,
+    val customKeyHint: String = "",
+    val mirrorHealth: Map<String, MirrorHealth> = emptyMap(),
+    val testingMirrors: Boolean = false,
+    val mirrorProbeResults: List<MirrorProbeResult> = emptyList(),
+    val downloadDirUri: String? = null,
+    val backupExport: String? = null,
+    val busy: Boolean = false,
+    val message: String? = null,
+)
+
+private data class SettingsCore(
+    val theme: ThemeConfig,
+    val mirrors: MirrorSettings,
+    val translator: TranslatorConfig,
+    val includePrereleaseDefault: Boolean,
+)
+
+class SettingsViewModel(
+    private val settingsStore: SettingsStore,
+    private val secureStore: SecureStore,
+    private val mirrorRouter: MirrorRouter,
+    private val backupManager: BackupManager,
+    private val db: AppDatabase,
+) : ViewModel() {
+
+    private val _state = MutableStateFlow(SettingsUiState())
+    val state: StateFlow<SettingsUiState> = _state.asStateFlow()
+
+    private val releaseCache = ReleaseCacheRepository(db)
+    private val translationCache = TranslationCacheRepository(db)
+    private val assetRuleRepo = AssetRuleRepository(db)
+    private val speedTester = MirrorSpeedTester.create()
+
+    init {
+        viewModelScope.launch {
+            combine(
+                settingsStore.themeConfig,
+                settingsStore.mirrorSettings,
+                settingsStore.translatorConfig,
+                settingsStore.includePrereleaseDefault,
+            ) { theme, mirrors, translator, includePre ->
+                SettingsCore(theme, mirrors, translator, includePre)
+            }.collect { core ->
+                _state.update {
+                    it.copy(
+                        theme = core.theme,
+                        mirrorSettings = core.mirrors,
+                        translator = core.translator,
+                        includePrereleaseDefault = core.includePrereleaseDefault,
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            mirrorRouter.health.collect { health ->
+                _state.update { it.copy(mirrorHealth = health) }
+            }
+        }
+        viewModelScope.launch {
+            settingsStore.downloadDirUri.collect { uri ->
+                _state.update { it.copy(downloadDirUri = uri) }
+            }
+        }
+        refreshSecrets()
+    }
+
+    private fun refreshSecrets() {
+        val pat = secureStore.getString(SecureStore.KEY_PAT)
+        val azure = secureStore.getString(SecureStore.KEY_AZURE_KEY)
+        val google = secureStore.getString(SecureStore.KEY_GOOGLE_KEY)
+        val custom = secureStore.getString(SecureStore.KEY_CUSTOM_API_KEY)
+        _state.update {
+            it.copy(
+                hasPat = !pat.isNullOrBlank(),
+                patHint = maskHint(pat),
+                hasAzureKey = !azure.isNullOrBlank(),
+                azureKeyHint = maskHint(azure),
+                hasGoogleKey = !google.isNullOrBlank(),
+                googleKeyHint = maskHint(google),
+                hasCustomKey = !custom.isNullOrBlank(),
+                customKeyHint = maskHint(custom),
+            )
+        }
+    }
+
+    private fun maskHint(secret: String?): String =
+        if (secret.isNullOrBlank()) "未设置" else "已加密保存（尾号 ${secret.takeLast(4)}）"
+
+    // region 主题
+
+    fun selectPreset(presetId: String) {
+        viewModelScope.launch {
+            settingsStore.setThemeConfig(ThemeConfig.preset(presetId))
+        }
+    }
+
+    fun updateTheme(transform: (ThemeConfig) -> ThemeConfig) {
+        viewModelScope.launch {
+            settingsStore.setThemeConfig(transform(_state.value.theme))
+        }
+    }
+
+    // endregion
+
+    // region 密钥
+
+    fun savePat(token: String) {
+        val value = token.trim()
+        if (value.isNotEmpty() && !value.startsWith("ghp_") && !value.startsWith("github_pat_")) {
+            _state.update { it.copy(message = "PAT 通常以 ghp_ 或 github_pat_ 开头，请确认粘贴完整") }
+        }
+        secureStore.putString(SecureStore.KEY_PAT, value.ifBlank { null })
+        refreshSecrets()
+        _state.update { it.copy(message = if (value.isBlank()) "已清除 PAT，将使用匿名访问" else "PAT 已加密保存") }
+    }
+
+    fun clearPat() = savePat("")
+
+    fun saveAzureKey(key: String) {
+        secureStore.putString(SecureStore.KEY_AZURE_KEY, key.trim().ifBlank { null })
+        refreshSecrets()
+        _state.update { it.copy(message = "Azure Key 已更新") }
+    }
+
+    fun saveCustomKey(key: String) {
+        secureStore.putString(SecureStore.KEY_CUSTOM_API_KEY, key.trim().ifBlank { null })
+        refreshSecrets()
+        _state.update { it.copy(message = "自定义端点 Key 已更新") }
+    }
+
+    fun saveGoogleKey(key: String) {
+        secureStore.putString(SecureStore.KEY_GOOGLE_KEY, key.trim().ifBlank { null })
+        refreshSecrets()
+        _state.update { it.copy(message = "Google 翻译 API Key 已更新") }
+    }
+
+    fun setDownloadDir(uri: String?) {
+        viewModelScope.launch {
+            settingsStore.setDownloadDirUri(uri?.takeIf { it.isNotBlank() })
+            _state.update { it.copy(message = if (uri.isNullOrBlank()) "已恢复默认下载目录" else "自定义下载目录已保存，新下载的文件会保存到该目录") }
+        }
+    }
+
+    // endregion
+
+    // region 翻译与策略
+
+    fun updateTranslator(transform: (TranslatorConfig) -> TranslatorConfig) {
+        viewModelScope.launch {
+            settingsStore.setTranslatorConfig(transform(_state.value.translator))
+        }
+    }
+
+    fun setIncludePrereleaseDefault(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setIncludePrereleaseDefault(enabled)
+        }
+    }
+
+    // endregion
+
+    // region 镜像
+
+    fun addMirror(kind: MirrorKind, name: String, template: String): Boolean {
+        val trimmedName = name.trim()
+        val trimmedTemplate = template.trim()
+        if (trimmedName.isEmpty() || trimmedTemplate.isEmpty()) {
+            _state.update { it.copy(message = "请填写镜像名称与 URL 模板") }
+            return false
+        }
+        if (!trimmedTemplate.startsWith("http://") && !trimmedTemplate.startsWith("https://")) {
+            _state.update { it.copy(message = "URL 模板需以 http:// 或 https:// 开头") }
+            return false
+        }
+        val normalized = if (trimmedTemplate.contains("{url}")) trimmedTemplate else trimmedTemplate.trimEnd('/') + "/{url}"
+        val current = _state.value.mirrorSettings
+        val newMirror = MirrorConfig(
+            id = "${kind.name.lowercase()}-custom-${System.currentTimeMillis()}",
+            name = trimmedName,
+            kind = kind,
+            template = normalized,
+            enabled = true,
+            priority = 100 + current.mirrors.count { it.kind == kind },
+        )
+        saveMirrors(current.copy(mirrors = current.mirrors + newMirror))
+        _state.update { it.copy(message = "已添加镜像「$trimmedName」") }
+        return true
+    }
+
+    fun toggleMirror(id: String) {
+        val current = _state.value.mirrorSettings
+        saveMirrors(current.copy(mirrors = current.mirrors.map { if (it.id == id) it.copy(enabled = !it.enabled) else it }))
+    }
+
+    fun removeMirror(id: String) {
+        val current = _state.value.mirrorSettings
+        saveMirrors(current.copy(mirrors = current.mirrors.filterNot { it.id == id }))
+    }
+
+    private fun saveMirrors(settings: MirrorSettings) {
+        viewModelScope.launch {
+            settingsStore.setMirrorSettings(settings)
+            mirrorRouter.updateSettings(settings)
+        }
+    }
+
+    fun resetMirrorHealth() {
+        mirrorRouter.resetHealth()
+        _state.update { it.copy(message = "镜像健康度已重置") }
+    }
+
+    /**
+     * 对 API / 网页 / 资产三类端点分别测速（官方 + 所有启用镜像并行探测），
+     * 然后按实测延迟重排镜像优先级，并逐类决定官方是否优先。
+     */
+    fun testMirrors() {
+        if (_state.value.testingMirrors) return
+        viewModelScope.launch {
+            _state.update { it.copy(testingMirrors = true, message = null) }
+            try {
+                val current = _state.value.mirrorSettings
+                val results = mutableListOf<MirrorProbeResult>()
+                for (kind in MirrorKind.entries) {
+                    val probeUrl = MirrorSpeedTester.probeUrl(kind)
+                    val endpoints = mirrorRouter.allEndpoints(kind, probeUrl)
+                    results += speedTester.probe(kind, endpoints)
+                }
+                val officialFirstByKind = current.officialFirstByKind.toMutableMap()
+                var updatedMirrors = current.mirrors
+                for (kind in MirrorKind.entries) {
+                    val kindResults = results.filter { it.kind == kind }
+                    val official = kindResults.firstOrNull { it.mirrorId == MirrorRouter.OFFICIAL_ID }
+                    val mirrorResults = kindResults
+                        .filter { it.mirrorId != MirrorRouter.OFFICIAL_ID }
+                        .sortedWith(
+                            compareBy<MirrorProbeResult> { if (it.success) 0 else 1 }
+                                .thenBy { it.latencyMs ?: Long.MAX_VALUE },
+                        )
+                    val fastestMirror = mirrorResults.firstOrNull { it.success }
+                    val officialFastest = official?.success == true &&
+                        (fastestMirror == null || (official.latencyMs ?: Long.MAX_VALUE) <= (fastestMirror.latencyMs ?: Long.MAX_VALUE))
+                    officialFirstByKind[kind] = officialFastest
+                    mirrorResults.forEachIndexed { index, result ->
+                        updatedMirrors = updatedMirrors.map { mirror ->
+                            if (mirror.id == result.mirrorId) mirror.copy(priority = 10 * (index + 1)) else mirror
+                        }
+                    }
+                }
+                val updated = current.copy(
+                    mirrors = updatedMirrors,
+                    officialFirstByKind = officialFirstByKind,
+                )
+                saveMirrors(updated)
+                _state.update {
+                    it.copy(
+                        testingMirrors = false,
+                        mirrorProbeResults = results,
+                        message = "测速完成：已按实测延迟自动选择最快镜像",
+                    )
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update { it.copy(testingMirrors = false, message = "测速失败：${e.message ?: "网络异常"}") }
+            }
+        }
+    }
+
+    // endregion
+
+    // region 数据与备份
+
+    fun exportBackup() {
+        if (_state.value.busy) return
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true) }
+            val json = runCatching { backupManager.exportJson() }.getOrNull()
+            _state.update {
+                it.copy(
+                    busy = false,
+                    backupExport = json,
+                    message = if (json == null) "导出失败" else null,
+                )
+            }
+        }
+    }
+
+    fun dismissExport() = _state.update { it.copy(backupExport = null) }
+
+    fun importBackup(text: String) {
+        if (text.isBlank()) {
+            _state.update { it.copy(message = "请粘贴备份 JSON") }
+            return
+        }
+        viewModelScope.launch {
+            val result = backupManager.importJson(text)
+            _state.update { it.copy(message = result.message) }
+        }
+    }
+
+    fun importObtainium(text: String) {
+        if (text.isBlank()) {
+            _state.update { it.copy(message = "请粘贴 Obtainium 配置 JSON") }
+            return
+        }
+        viewModelScope.launch {
+            val count = runCatching { assetRuleRepo.importObtainium(text) }.getOrElse { -1 }
+            _state.update { it.copy(message = if (count < 0) "导入失败：配置格式无法识别" else "已导入 $count 条 Obtainium 规则") }
+        }
+    }
+
+    fun clearCaches() {
+        viewModelScope.launch {
+            runCatching {
+                releaseCache.clear()
+                translationCache.clear()
+                db.downloadDao().clear()
+                db.releaseCacheDao().clear()
+            }
+            _state.update { it.copy(message = "已清空 Release 缓存、译文缓存与下载历史") }
+        }
+    }
+
+    // endregion
+
+    fun dismissMessage() = _state.update { it.copy(message = null) }
+}

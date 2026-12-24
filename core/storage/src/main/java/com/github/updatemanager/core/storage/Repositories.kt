@@ -1,0 +1,335 @@
+package com.github.updatemanager.core.storage
+
+import com.github.updatemanager.core.model.AppBinding
+import com.github.updatemanager.core.model.AssetRule
+import com.github.updatemanager.core.model.DownloadRecord
+import com.github.updatemanager.core.model.InstalledApp
+import com.github.updatemanager.core.model.ReleaseInfo
+import com.github.updatemanager.core.model.RepoRef
+import com.github.updatemanager.core.model.RepoRefParser
+import com.github.updatemanager.core.model.SignatureRecord
+import com.github.updatemanager.core.model.SignatureVerdict
+import com.github.updatemanager.core.model.WatchedRepo
+import com.github.updatemanager.core.network.CachedReleases
+import com.github.updatemanager.core.network.ReleaseCacheStore
+import com.github.updatemanager.core.storage.db.AppBindingEntity
+import com.github.updatemanager.core.storage.db.AppDatabase
+import com.github.updatemanager.core.storage.db.AssetRuleEntity
+import com.github.updatemanager.core.storage.db.DownloadRecordEntity
+import com.github.updatemanager.core.storage.db.FavoriteRepoEntity
+import com.github.updatemanager.core.storage.db.ReleaseCacheEntity
+import com.github.updatemanager.core.storage.db.SignatureEntity
+import com.github.updatemanager.core.storage.db.TranslationCacheEntity
+import com.github.updatemanager.core.storage.db.WatchedRepoEntity
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+class WatchRepository(
+    private val db: AppDatabase,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+) {
+    private val watchDao = db.watchDao()
+    private val bindingDao = db.bindingDao()
+
+    fun observeWatched(): Flow<List<WatchedRepo>> =
+        watchDao.observeAll().map { list -> list.map { it.toModel() } }
+
+    fun observeBindings(): Flow<List<AppBinding>> =
+        bindingDao.observeAll().map { list -> list.map { it.toModel() } }
+
+    suspend fun getWatched(): List<WatchedRepo> = watchDao.getAll().map { it.toModel() }
+
+    suspend fun findWatch(repoFullName: String): WatchedRepo? = watchDao.find(repoFullName)?.toModel()
+
+    suspend fun watchRepo(ref: RepoRef, includePrerelease: Boolean = false) {
+        val existing = watchDao.find(ref.fullName)
+        watchDao.upsert(
+            WatchedRepoEntity(
+                repoFullName = ref.fullName,
+                owner = ref.owner,
+                name = ref.name,
+                includePrerelease = includePrerelease || existing?.includePrerelease == true,
+                addedAt = existing?.addedAt ?: clock(),
+                lastCheckedAt = existing?.lastCheckedAt,
+                lastError = existing?.lastError,
+            ),
+        )
+    }
+
+    suspend fun bind(app: InstalledApp, ref: RepoRef, includePrerelease: Boolean = false) {
+        watchRepo(ref, includePrerelease)
+        bindingDao.upsert(
+            AppBindingEntity(
+                packageName = app.packageName,
+                repoFullName = ref.fullName,
+                appLabel = app.label,
+                installedVersionName = app.versionName,
+                installedVersionCode = app.versionCode,
+                signerSha256 = app.signerSha256,
+                updatedAt = clock(),
+            ),
+        )
+    }
+
+    suspend fun setIncludePrerelease(repoFullName: String, include: Boolean) =
+        watchDao.setIncludePrerelease(repoFullName, include)
+
+    suspend fun markChecked(repoFullName: String, error: String?) =
+        watchDao.markChecked(repoFullName, clock(), error)
+
+    suspend fun unbindApp(packageName: String) = bindingDao.delete(packageName)
+
+    suspend fun unbindRepo(repoFullName: String) {
+        bindingDao.findByRepo(repoFullName).forEach { bindingDao.delete(it.packageName) }
+        watchDao.delete(repoFullName)
+    }
+
+    suspend fun bindingFor(packageName: String): AppBinding? = bindingDao.find(packageName)?.toModel()
+
+    /** 用最新的设备状态刷新绑定记录，返回更新后的绑定。 */
+    suspend fun refreshBindingSnapshot(app: InstalledApp): AppBinding? {
+        val binding = bindingDao.find(app.packageName) ?: return null
+        val updated = binding.copy(
+            appLabel = app.label,
+            installedVersionName = app.versionName,
+            installedVersionCode = app.versionCode,
+            signerSha256 = app.signerSha256,
+            updatedAt = clock(),
+        )
+        bindingDao.upsert(updated)
+        return updated.toModel()
+    }
+
+    private fun WatchedRepoEntity.toModel() = WatchedRepo(
+        owner = owner,
+        name = name,
+        includePrerelease = includePrerelease,
+        addedAt = addedAt,
+        lastCheckedAt = lastCheckedAt,
+        lastError = lastError,
+    )
+
+    private fun AppBindingEntity.toModel() = AppBinding(
+        packageName = packageName,
+        repoFullName = repoFullName,
+        appLabel = appLabel,
+        installedVersionName = installedVersionName,
+        installedVersionCode = installedVersionCode,
+        signerSha256 = signerSha256,
+        updatedAt = updatedAt,
+    )
+}
+
+class ReleaseCacheRepository(
+    private val db: AppDatabase,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+) : ReleaseCacheStore {
+
+    private val dao = db.releaseCacheDao()
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    override suspend fun getCachedReleases(repoFullName: String): CachedReleases? {
+        val entity = dao.find(repoFullName) ?: return null
+        val releases = runCatching { json.decodeFromString<List<ReleaseInfo>>(entity.releasesJson) }.getOrNull() ?: return null
+        return CachedReleases(releases = releases, etag = entity.etag, fetchedAt = entity.fetchedAt)
+    }
+
+    override suspend fun putCachedReleases(repoFullName: String, etag: String?, releases: List<ReleaseInfo>) {
+        dao.upsert(
+            ReleaseCacheEntity(
+                repoFullName = repoFullName,
+                releasesJson = json.encodeToString(releases),
+                etag = etag,
+                fetchedAt = clock(),
+            ),
+        )
+    }
+
+    suspend fun clear() = dao.clear()
+}
+
+class SignatureRepository(
+    private val db: AppDatabase,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+) {
+    private val dao = db.signatureDao()
+
+    suspend fun list(packageName: String): List<SignatureRecord> =
+        dao.byPackage(packageName).map { SignatureRecord(it.packageName, it.signerSha256, it.firstSeenAt, it.lastSeenAt, it.source) }
+
+    /**
+     * 校验 APK 签名指纹：
+     * - 首次见到该包名：记录并返回 NEW；
+     * - 指纹命中历史记录：返回 TRUSTED；
+     * - 包名已有其他指纹：返回 MISMATCH（必须阻止安装）。
+     */
+    suspend fun verify(packageName: String, signerSha256: String?, source: String): SignatureVerdict {
+        val normalized = signerSha256?.lowercase()?.takeIf { it.isNotBlank() } ?: return SignatureVerdict.NEW
+        val now = clock()
+        val existing = dao.byPackage(packageName)
+        val matched = existing.firstOrNull { it.signerSha256.equals(normalized, ignoreCase = true) }
+        if (matched != null) {
+            dao.upsert(matched.copy(lastSeenAt = now, source = source.ifBlank { matched.source }))
+            return SignatureVerdict.TRUSTED
+        }
+        if (existing.isEmpty()) {
+            dao.upsert(SignatureEntity(packageName, normalized, now, now, source))
+            return SignatureVerdict.NEW
+        }
+        return SignatureVerdict.MISMATCH
+    }
+
+    suspend fun record(packageName: String, signerSha256: String, source: String) {
+        val normalized = signerSha256.lowercase()
+        val now = clock()
+        val existing = dao.byPackage(packageName).firstOrNull { it.signerSha256 == normalized }
+        dao.upsert(
+            existing?.copy(lastSeenAt = now, source = source)
+                ?: SignatureEntity(packageName, normalized, now, now, source),
+        )
+    }
+
+    suspend fun forget(packageName: String) = dao.deleteByPackage(packageName)
+}
+
+class TranslationCacheRepository(private val db: AppDatabase) {
+    private val dao = db.translationDao()
+
+    suspend fun get(releaseId: Long, language: String, engine: String): String? =
+        dao.find(releaseId, language, engine)
+
+    suspend fun put(releaseId: Long, language: String, engine: String, text: String) {
+        dao.upsert(TranslationCacheEntity(releaseId, language, engine, text, System.currentTimeMillis()))
+    }
+
+    suspend fun clear() = dao.clear()
+}
+
+class DownloadHistoryRepository(private val db: AppDatabase) {
+    private val dao = db.downloadDao()
+
+    fun observeAll(): Flow<List<DownloadRecord>> = dao.observeAll().map { list ->
+        list.map {
+            DownloadRecord(
+                id = it.id,
+                packageName = it.packageName,
+                repoFullName = it.repoFullName,
+                versionName = it.versionName,
+                versionCode = it.versionCode,
+                assetName = it.assetName,
+                filePath = it.filePath,
+                sizeBytes = it.sizeBytes,
+                sha256 = it.sha256,
+                completedAt = it.completedAt,
+            )
+        }
+    }
+
+    suspend fun record(record: DownloadRecord): Long = dao.insert(
+        DownloadRecordEntity(
+            packageName = record.packageName,
+            repoFullName = record.repoFullName,
+            versionName = record.versionName,
+            versionCode = record.versionCode,
+            assetName = record.assetName,
+            filePath = record.filePath,
+            sizeBytes = record.sizeBytes,
+            sha256 = record.sha256,
+            completedAt = record.completedAt,
+        ),
+    )
+}
+
+class FavoriteRepository(private val db: AppDatabase, private val clock: () -> Long = { System.currentTimeMillis() }) {
+    private val dao = db.favoriteDao()
+
+    fun observeAll(): Flow<List<FavoriteRepoEntity>> = dao.observeAll()
+
+    suspend fun toggle(repoFullName: String, note: String = "") {
+        val existing = dao.getAll().firstOrNull { it.repoFullName == repoFullName }
+        if (existing != null) {
+            dao.delete(repoFullName)
+        } else {
+            dao.upsert(FavoriteRepoEntity(repoFullName = repoFullName, note = note, createdAt = clock()))
+        }
+    }
+
+    suspend fun isFavorite(repoFullName: String): Boolean =
+        dao.getAll().any { it.repoFullName == repoFullName }
+
+    suspend fun delete(repoFullName: String) = dao.delete(repoFullName)
+}
+
+class AssetRuleRepository(private val db: AppDatabase) {
+    private val dao = db.assetRuleDao()
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
+
+    fun observeRules(): Flow<List<AssetRule>> = dao.observeAll().map { list -> list.map { it.toModel() } }
+
+    suspend fun rules(): List<AssetRule> = dao.getAll().map { it.toModel() }
+
+    suspend fun save(rule: AssetRule) {
+        dao.upsert(
+            AssetRuleEntity(
+                id = rule.id.ifBlank { "rule-${System.currentTimeMillis()}" },
+                label = rule.label,
+                repoPattern = rule.repoPattern,
+                assetPattern = rule.assetPattern,
+                excludePattern = rule.excludePattern,
+            ),
+        )
+    }
+
+    suspend fun delete(id: String) = dao.delete(id)
+
+    /**
+     * 导入 Obtainium 格式的配置（导出 JSON 数组，或包含 apps 数组的对象）。
+     * 仅提取仓库地址与可选的资产正则，生成仓库↔包名↔asset 的匹配规则。
+     */
+    suspend fun importObtainium(text: String): Int {
+        val root = runCatching { json.parseToJsonElement(text) }.getOrNull() ?: return 0
+        val array: JsonArray = when (root) {
+            is JsonArray -> root
+            is JsonObject -> (root["apps"] ?: root["app"] ?: root["data"]) as? JsonArray ?: return 0
+            else -> return 0
+        }
+        val entities = array.mapIndexedNotNull { index, element ->
+            val obj = element as? JsonObject ?: return@mapIndexedNotNull null
+            val url = obj.stringField("url", "repoUrl", "repo", "htmlUrl", "github", "repo_url") ?: return@mapIndexedNotNull null
+            val ref = RepoRefParser.parse(url) ?: return@mapIndexedNotNull null
+            val assetRegex = obj.stringField("assetRegex", "apkRegex", "apkPattern", "assetPattern") ?: ""
+            val label = obj.stringField("name", "appName", "id") ?: ref.fullName
+            AssetRuleEntity(
+                id = "obtainium-${index}-${ref.fullName}",
+                label = label,
+                repoPattern = Regex.escape(ref.fullName),
+                assetPattern = assetRegex,
+                excludePattern = "",
+                builtIn = false,
+            )
+        }
+        if (entities.isNotEmpty()) dao.insertAll(entities)
+        return entities.size
+    }
+
+    private fun JsonObject.stringField(vararg keys: String): String? {
+        for (key in keys) {
+            val value = this[key] as? JsonPrimitive ?: continue
+            if (value.isString && value.content.isNotBlank()) return value.content
+        }
+        return null
+    }
+
+    private fun AssetRuleEntity.toModel() = AssetRule(
+        id = id,
+        label = label,
+        repoPattern = repoPattern,
+        assetPattern = assetPattern,
+        excludePattern = excludePattern,
+    )
+}

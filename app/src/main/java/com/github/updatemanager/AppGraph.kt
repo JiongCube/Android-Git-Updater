@@ -1,0 +1,94 @@
+package com.github.updatemanager
+
+import android.content.Context
+import com.github.updatemanager.core.apk.ApkInspector
+import com.github.updatemanager.core.apk.ApkScanner
+import com.github.updatemanager.core.download.DownloadCenter
+import com.github.updatemanager.core.download.DownloadManager
+import com.github.updatemanager.core.download.InstallHelper
+import com.github.updatemanager.core.model.MirrorSettings
+import com.github.updatemanager.core.network.GithubRepository
+import com.github.updatemanager.core.network.GitHubTokenProvider
+import com.github.updatemanager.core.network.MirrorRouter
+import com.github.updatemanager.core.network.NetworkFactory
+import com.github.updatemanager.core.storage.AssetRuleRepository
+import com.github.updatemanager.core.storage.BackupManager
+import com.github.updatemanager.core.storage.DownloadHistoryRepository
+import com.github.updatemanager.core.storage.FavoriteRepository
+import com.github.updatemanager.core.storage.ReleaseCacheRepository
+import com.github.updatemanager.core.storage.SecureStore
+import com.github.updatemanager.core.storage.SettingsStore
+import com.github.updatemanager.core.storage.SignatureRepository
+import com.github.updatemanager.core.storage.TranslationCacheRepository
+import com.github.updatemanager.core.storage.WatchRepository
+import com.github.updatemanager.core.storage.db.AppDatabase
+import com.github.updatemanager.core.translate.SecretReader
+import com.github.updatemanager.core.translate.TranslationManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+
+/**
+ * 手动依赖容器（P0 不引入 Hilt，保持构建速度与可读性）。
+ * 所有跨模块依赖都在这里组装，Feature 模块只通过构造函数接收依赖。
+ */
+class AppGraph(context: Context) {
+
+    val appContext: Context = context.applicationContext
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    val database: AppDatabase = AppDatabase.create(appContext)
+    val settingsStore = SettingsStore(appContext)
+    val secureStore = SecureStore(appContext)
+    val mirrorRouter = MirrorRouter(MirrorSettings())
+
+    private val tokenProvider = GitHubTokenProvider { secureStore.getString(SecureStore.KEY_PAT) }
+    private val githubClient = NetworkFactory.createOkHttpClient(appContext, tokenProvider)
+
+    val releaseCache = ReleaseCacheRepository(database)
+    val github: GithubRepository = NetworkFactory.createRepository(githubClient, mirrorRouter, releaseCache)
+
+    val watchRepo = WatchRepository(database)
+    val signatureRepo = SignatureRepository(database)
+    val assetRuleRepo = AssetRuleRepository(database)
+    val favoriteRepo = FavoriteRepository(database)
+    val translationCache = TranslationCacheRepository(database)
+    val downloadHistory = DownloadHistoryRepository(database)
+    val backupManager = BackupManager(database, settingsStore)
+
+    val translationManager = TranslationManager(
+        cache = translationCache,
+        secrets = SecretReader { key -> secureStore.getString(key) },
+    )
+
+    val scanner = ApkScanner(appContext)
+    val inspector = ApkInspector(appContext)
+
+    val downloadManager = DownloadManager(
+        context = appContext,
+        client = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build(),
+    )
+    val installHelper = InstallHelper(appContext, "${appContext.packageName}.fileprovider")
+
+    init {
+        DownloadCenter.init(downloadManager, installHelper)
+        // 设置中的镜像配置变化时同步到路由层
+        appScope.launch {
+            settingsStore.mirrorSettings.collectLatest { mirrorRouter.updateSettings(it) }
+        }
+        // 自定义下载目录变化时同步到下载器
+        appScope.launch {
+            settingsStore.downloadDirUri.collectLatest { downloadManager.updateExportDirectory(it) }
+        }
+    }
+}
