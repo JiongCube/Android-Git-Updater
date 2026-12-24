@@ -1,0 +1,114 @@
+# GitHub 更新管理器（Android）
+
+面向国内网络环境的 Android 端 GitHub 更新管理器：扫描本机已安装 APP 与版本，绑定 GitHub 仓库，校验 Release 更新，多镜像下载稳定版 / 预发布版 / 旧版，直接调起系统安装器；附带 GitHub 仓库浏览、多途径翻译、本地收藏与记录。
+
+- 规格基线：`GitHub更新管理器-开发方案.md`（2026-12-24 汇总定稿）
+- 当前版本：`0.3.0-p2`（`minSdk 26` / `targetSdk 36`，Kotlin 2.1.20 + Compose 1.8.2 / BOM 2025.05.01）
+- 玻璃渲染：Haze `1.6.10`（实时背景模糊 + 噪点材质 + 高光 tint）
+- Markdown：Markwon `4.6.2`（core / ext-tables / ext-tasklist / ext-strikethrough）
+- 包名：`com.github.updatemanager`
+
+## 构建
+
+```bash
+export ANDROID_HOME=/opt/android-sdk   # 或修改 local.properties 的 sdk.dir
+./gradlew :app:assembleDebug
+./gradlew :core:model:test :core:apk:testDebugUnitTest
+```
+
+产物：`app/build/outputs/apk/debug/app-debug.apk`，以及便于分发的 `dist/github-update-manager-0.3.0-p2-debug.apk`。
+
+## 0.3.0-p2 新增
+
+### 修复与体验
+- **「包含预发布版本」开关 UI 修复**：从拥挤的按钮行中拆出为独立整行（标题 + 状态副标题 + 开关，整行可点）；切换时本地立即更新开关与文案，刷新期间禁用开关；更新卡片固定按应用名排序，切换预发布不再导致卡片跳动或开关回弹。
+- **已安装应用图标**：更新卡片、绑定应用选择列表通过 `PackageManager.getApplicationIcon` 加载真实图标（`toBitmap` 转 Compose `Image`），获取失败时回退首字母徽标。
+
+### 版本详情页发布产物
+- 每个 Release 的**全部附件**逐条展示：文件名（APK 加粗并标注「可安装」）、大小、Content-Type。
+- 每个附件独立操作：下载 / 暂停 / 继续 / 取消 / 失败重试；APK 完成后显示「安装」（校验包名、versionCode、签名并提示安装），非 APK 产物完成后显示保存位置。
+- 头部新增「查看 README」按钮，直达该仓库 README 页签；仓库浏览支持 `repo?repo=...&tab=README|RELEASES|...` 路由参数。
+
+### 自定义下载目录
+- 设置 →「下载与存储」：通过系统目录选择器（`OpenDocumentTree`）选择目录并持久化授权；新下载完成后额外复制到所选目录（如 `Download/GitHubUpdateManager`），断点续传仍在应用私有目录进行、安装仍用内部文件，不受影响；可一键恢复默认。
+- 下载完成状态会显示保存位置（自定义目录或默认 `Android/data/.../files/apk`）。
+
+### Google 翻译
+- 新增 `GoogleTranslateProvider`：官方 **Google Cloud Translation v2** REST 接口（自填 API Key，Keystore 加密存储），未使用 `translate.googleapis.com` 等非官方端点。
+- 翻译引擎链更新为：Azure → Google → 自定义端点（LibreTranslate 协议）→ 离线 Opus-MT → ML Kit；未配置 Key 的引擎自动跳过，设置页新增 Google Key 输入。
+
+### 镜像测速与自动优选
+- `MirrorSpeedTester`：对 API / 网页 / 资产三类分别并行探测官方与所有启用镜像（含自定义镜像）；HEAD 探测，405/501 时降级 Range GET；关闭自动重定向，测到镜像入口本身延迟。
+- 设置页「测速并自动选择最快镜像」：按实测延迟重排每类镜像优先级，并逐类决定官方优先或镜像优先（新增 `officialFirstByKind`）；展示最近一次测速明细与「最快」标记；失败镜像排在末尾。
+- 自定义镜像继续支持按类型添加（名称 + `{url}` 模板）、启用开关、删除，并同样参与测速排序。
+
+## P1 新增
+
+### 1. 液态玻璃（Haze 1.6.10）
+
+- `AppHazeHost`：在 `MainActivity` 根节点创建 `HazeState` 并经 `LocalHazeState` 下发；`GlassBackground` 的渐变底色 + 三枚氛围光斑作为 `hazeSource` 模糊源。
+- `GlassCard` / `GlassTopBar`：`clip(形状) + hazeEffect(state, HazeStyle)`，实时模糊其后的渐变光斑；叠加上部高光渐变（sheen）与渐变描边，顶部栏采用底部圆角悬浮玻璃条样式。
+- `ThemeConfig` → `HazeStyle` 映射：
+  - `opacity` → 玻璃底色 tint alpha（可读性下限 35%，预设 56%–72%）+ 高不透明度 `fallbackTint`；
+  - `blurRadius` → Haze `blurRadius`（Reduced 档封顶 16dp，Scrim 档为 0）；
+  - `highlightStrength` → 白色高光 tint + 上层 sheen 强度 + 描边亮度；
+  - `dispersion` → Haze 噪点材质 `noiseFactor`（0.03–0.26）；
+  - `darkTheme` / `accentColor` → 玻璃底色、文本、高光与描边配色。
+- 性能降级：`GlassTierResolver` 判定 FULL（API 33+ 实时模糊）/ REDUCED（API 31–32，弱化参数）/ SCRIM（API ≤30 或省电，半透明纯色 + 描边），`HazeState.blurEnabled` 同步控制；`省电纯色` 预设自动走 Scrim。
+- 设置页可实时调节模糊、不透明度、圆角、高光、字号并立即看到 Haze 效果；旧文字说明已更新为 Haze 实时模糊状态。
+
+### 2. Markdown（Markwon 4.6.2）
+
+- `MarkdownText`（`ui:theme`）：`AndroidView` + `TextView` + `Markwon.setMarkdown`，支持标题、列表、链接、引用、行内代码 / 代码块、删除线、表格、任务列表。
+- 主题联动：`MarkwonTheme` 的链接色 / 引用条 / 代码底色 / 分隔线 / 列表符号随 `ThemeConfig` 深浅色与强调色重建（`remember(darkTheme, accentColor)`）。
+- 接入位置：
+  - 版本时间线 Release 更新日志（默认 10 行折叠，展开后完整渲染；有译文时渲染译文，可切换原文 / 译文）；
+  - 仓库浏览 README 页签完整渲染；
+  - Releases 列表项保留轻量纯文本摘要，避免长列表重复解析。
+
+## 模块结构
+
+| 模块 | 职责 |
+| --- | --- |
+| `app` | Application、手动依赖容器 `AppGraph`、MainActivity、Compose Navigation、FileProvider |
+| `core:model` | 纯 Kotlin 领域模型（Release、候选更新、镜像配置、ThemeConfig、翻译配置、仓库地址解析） |
+| `core:network` | Retrofit + OkHttp 的 GitHub REST 客户端、认证拦截器、ETag/304 与缓存降级、镜像路由与健康度 |
+| `core:apk` | PackageManager 扫描、APK Manifest 解析、签名 SHA-256、Asset 匹配打分、版本比较与更新判定 |
+| `core:storage` | Room、DataStore 设置、Keystore 密钥存储、JSON 备份 |
+| `core:download` | OkHttp 流式下载（Range 续传、暂停/恢复、失败换镜像、SHA-256 校验）、前台下载服务、安装/卸载引导 |
+| `core:translate` | `TranslatorProvider` 抽象、Azure AI Translator、LibreTranslate 协议自定义端点、离线/ML Kit 占位、按段降级与缓存 |
+| `ui:theme` | ThemeConfig 主题引擎、玻璃降级判定、Haze 玻璃组件（卡片/顶栏/胶囊/按钮/输入框）、Markwon `MarkdownText`、格式化工具 |
+| `feature:home` | 更新首页：汇总卡、更新卡片列表、绑定/解绑（应用搜索）、下载进度、安装校验提示 |
+| `feature:detail` | 版本时间线：稳定/预发布着色、Markwon 更新日志折叠/展开、翻译、按版本下载 |
+| `feature:repo` | 仓库浏览：概览 / README（Markwon）/ Releases / Forks / 贡献者 / Issues |
+| `feature:settings` | 主题与玻璃参数、PAT、镜像管理、翻译引擎与 Key、备份/导入、缓存清理 |
+
+## P0 基础能力（保持可用）
+
+- 扫描非系统应用（名称、versionName、`versionCode`、签名 SHA-256、安装时间）；不申请 `QUERY_ALL_PACKAGES`。
+- 仓库地址解析（完整链接 / `github.com/owner/repo` / `owner/repo` / `@owner/repo`）；应用选择带搜索。
+- `UpdateResolver` 按稳定/预发布通道选目标版本；区分可更新 / 预发布 / 已是最新 / 无 APK 附件 / 检查失败。
+- 下载：Range 断点续传、暂停/恢复/取消、失败自动切换镜像、前台服务进度通知、可选 `sha256:` digest 校验。
+- 安装安全：APK 包名不一致 / 签名指纹与历史不一致 → 阻止；`versionCode` 更低 → 提示「先卸载（会丢数据）再安装」并调起卸载；引导「安装未知应用」权限；FileProvider 调起系统安装器。
+- 网络：匿名 60/h + PAT 5000/h；Release 列表 `ETag / If-None-Match` + 10 分钟 TTL + 断网缓存降级；API / 网页 / 资产三类镜像模板，官方优先 + 故障转移 + 健康度面板。
+- 翻译：Azure AI Translator、Google Cloud Translation（v2）、LibreTranslate 协议自定义端点；代码块保留、长文本分段、`(releaseId, 语言, 引擎)` 缓存；离线 Opus-MT / ML Kit 为占位。
+- 数据：Room 本地记录；PAT / Azure Key / 自定义端点 Key 走 Android Keystore；JSON 导出/导入不含密钥；导入 Obtainium 配置生成 Asset 规则；清空缓存。
+
+## 当前边界与后续阶段
+
+- **AGSL 折射 / 色散**：当前液态玻璃为 Haze 实时背景模糊 + 噪点材质 + 高光 tint/描边/上层 sheen，未使用 AGSL 折射着色器。Haze `2.0.1+`（含 Haze 2.x 新材质）与 compose-liquid-glass 类库要求 Compose 1.12 / Kotlin 2.4，高于当前工程工具链（Compose 1.8.2 / Kotlin 2.1.20）；如需要真实折射/色散，可在后续整体升级 AGP/Kotlin/Compose 后接入。
+- **README 图片**：未集成 Markwon 图片插件与图片加载库（远程图片不显示，其余 Markdown 正常）。
+- **列表交互**：Forks / Issues 暂未提供搜索与排序，Releases 列表摘要仍为纯文本预览。
+- **版本判定**：列表页基于 tag 粗筛；APK 下载后以 Manifest `versionCode` 复核并决定安装提示。
+- **翻译**：离线 Opus-MT 与 ML Kit 仅留接口与占位，需 P2 下载/集成模型。
+- **后台与通知**：尚未接入 WorkManager/JobScheduler 定时检查、跳过版本、通知策略；仅下载阶段使用前台服务通知。
+- **其他**：收藏分组标签、旧版 APK 归档与回滚、APK 预检面板、桌面小组件/快捷磁贴、Shizuku 降级安装、OAuth Device Flow 均为后续阶段。
+- **测试**：`core:model` 4 项、`core:apk` 6 项 JVM 单测通过；网络、下载、UI 尚未覆盖自动化测试。
+
+## 关键约定
+
+1. 认证：匿名默认 + 可选 PAT；`AuthMode.OAuthDeviceFlow` 只保留数据模型，不内置 clientId。
+2. 数据：REST API + 原生渲染；Release 列表使用 `ETag / If-None-Match` + TTL + 断网缓存。
+3. 镜像模板使用 `{url}` 占位；APK 安装前以签名指纹一致为安全底线，不跳过校验。
+4. 参考 Obtainium 的配置格式与产品思路，全部 Kotlin 自行实现，未复制其 GPL-3.0 代码。
+5. `local.properties` 为沙箱构建路径配置，已列入 `.gitignore`，提交前请按本机环境修改。

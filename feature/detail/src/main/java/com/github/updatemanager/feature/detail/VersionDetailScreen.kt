@@ -1,0 +1,461 @@
+package com.github.updatemanager.feature.detail
+
+import android.widget.Toast
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.github.updatemanager.core.model.DownloadProgress
+import com.github.updatemanager.core.model.DownloadStatus
+import com.github.updatemanager.core.model.ReleaseAsset
+import com.github.updatemanager.core.model.ReleaseInfo
+import com.github.updatemanager.core.model.TranslationResult
+import com.github.updatemanager.ui.theme.GlassButton
+import com.github.updatemanager.ui.theme.GlassCard
+import com.github.updatemanager.ui.theme.GlassPill
+import com.github.updatemanager.ui.theme.GlassTextButton
+import com.github.updatemanager.ui.theme.GlassTopBar
+import com.github.updatemanager.ui.theme.MarkdownText
+import com.github.updatemanager.ui.theme.formatBytes
+import com.github.updatemanager.ui.theme.formatIsoDate
+
+@Composable
+fun VersionDetailRoute(
+    viewModel: VersionDetailViewModel,
+    onBack: () -> Unit,
+    onOpenRepo: (String) -> Unit,
+    onOpenReadme: (String) -> Unit = onOpenRepo,
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    LaunchedEffect(state.message) {
+        val message = state.message
+        if (message != null) {
+            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            viewModel.dismissMessage()
+        }
+    }
+
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = Color.Transparent,
+        contentWindowInsets = WindowInsets.safeDrawing,
+    ) { padding ->
+        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            GlassTopBar(
+                title = "版本时间线",
+                subtitle = state.title.ifBlank { state.repoFullName },
+                onBack = onBack,
+                actions = {
+                    GlassTextButton(
+                        text = if (state.refreshing) "刷新中…" else "刷新",
+                        onClick = { viewModel.load(forceRefresh = true) },
+                        enabled = !state.refreshing,
+                    )
+                },
+            )
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item(key = "header") {
+                    RepoHeader(
+                        state = state,
+                        onOpenRepo = { onOpenRepo(state.repoFullName) },
+                        onOpenReadme = { onOpenReadme(state.repoFullName) },
+                        onTogglePrerelease = viewModel::toggleIncludePrerelease,
+                    )
+                }
+                val error = state.error
+                if (!error.isNullOrBlank()) {
+                    item(key = "error") {
+                        GlassCard {
+                            Text("无法加载 Release", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.error)
+                            Spacer(Modifier.height(4.dp))
+                            Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                if (state.loading) {
+                    item(key = "loading") {
+                        Text(
+                            "正在加载版本列表…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(8.dp),
+                        )
+                    }
+                }
+                val visible = state.releases.filter { !it.draft }
+                if (!state.loading && visible.isEmpty() && error.isNullOrBlank()) {
+                    item(key = "empty") {
+                        GlassCard {
+                            Text("还没有任何 Release", style = MaterialTheme.typography.titleSmall)
+                            Spacer(Modifier.height(4.dp))
+                            Text("该仓库尚未发布版本，或发布内容被删除。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                items(visible, key = { it.id }) { release ->
+                    ReleaseCard(
+                        release = release,
+                        state = state,
+                        onToggleExpand = { viewModel.toggleExpand(release.id) },
+                        onTranslate = { viewModel.translate(release) },
+                        taskIdForAsset = { asset -> viewModel.taskIdFor(release, asset) },
+                        onDownloadAsset = { asset -> viewModel.downloadAsset(release, asset) },
+                        onPause = { taskId -> viewModel.pauseDownload(taskId) },
+                        onResume = { taskId -> viewModel.resumeDownload(taskId) },
+                        onCancel = { taskId -> viewModel.cancelDownload(taskId) },
+                        onInstall = { taskId -> viewModel.recheckDownloaded(taskId) },
+                    )
+                }
+            }
+        }
+    }
+
+    val prompt = state.installPrompt
+    if (prompt != null) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissInstallPrompt,
+            title = { Text(if (prompt.needsUninstall) "安装提示（需先卸载）" else "APK 已解析") },
+            text = { Text(prompt.message, style = MaterialTheme.typography.bodyMedium) },
+            confirmButton = { TextButton(onClick = viewModel::confirmInstall) { Text("安装") } },
+            dismissButton = { TextButton(onClick = viewModel::dismissInstallPrompt) { Text("取消") } },
+        )
+    }
+}
+
+@Composable
+private fun RepoHeader(
+    state: VersionDetailUiState,
+    onOpenRepo: () -> Unit,
+    onOpenReadme: () -> Unit,
+    onTogglePrerelease: () -> Unit,
+) {
+    GlassCard {
+        Text(
+            text = state.title.ifBlank { state.repoFullName },
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        val description = state.description
+        if (!description.isNullOrBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "★ ${state.stars} · Fork ${state.forksCount} · 共 ${state.releases.count { !it.draft }} 个版本",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(6.dp))
+        val installedText = when {
+            state.packageName.isBlank() -> "未选择本机应用（仅浏览版本）"
+            state.installedVersionCode > 0L -> "本机已安装：${state.installedVersionName}（versionCode ${state.installedVersionCode}）· ${state.packageName}"
+            else -> "本机未找到该应用：${state.packageName}"
+        }
+        Text(installedText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            GlassButton("打开仓库主页", onOpenRepo, primary = false)
+            GlassButton("查看 README", onOpenReadme, primary = false)
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable { onTogglePrerelease() }
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("检查更新时包含预发布版本", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                Text(
+                    if (state.includePrerelease) "已开启：检查 prerelease 版本" else "已关闭：仅检查正式版本",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = state.includePrerelease, onCheckedChange = { onTogglePrerelease() })
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "提示：tag 名称与 APK 实际版本可能不一致，下载后以 APK Manifest 的 versionCode 为准。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun ReleaseCard(
+    release: ReleaseInfo,
+    state: VersionDetailUiState,
+    onToggleExpand: () -> Unit,
+    onTranslate: () -> Unit,
+    taskIdForAsset: (ReleaseAsset) -> String?,
+    onDownloadAsset: (ReleaseAsset) -> Unit,
+    onPause: (String) -> Unit,
+    onResume: (String) -> Unit,
+    onCancel: (String) -> Unit,
+    onInstall: (String) -> Unit,
+) {
+    val expanded = release.id in state.expandedIds
+    val translation: TranslationResult? = state.translations[release.id]
+    var showOriginal by remember(release.id) { mutableStateOf(false) }
+    val bodyText = if (translation != null && !showOriginal) translation.text else release.body
+
+    GlassCard {
+        Row(verticalAlignment = Alignment.Top) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = release.displayTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = buildString {
+                        append(release.tagName)
+                        append(" · ")
+                        append(formatIsoDate(release.publishedAt ?: release.createdAt))
+                        release.author?.login?.takeIf { it.isNotBlank() }?.let { append(" · @$it") }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            if (release.prerelease) {
+                GlassPill("预发布", Color(0xFFD97706))
+            } else {
+                GlassPill("稳定版", Color(0xFF16A34A))
+            }
+        }
+
+        if (release.body.isNotBlank()) {
+            Spacer(Modifier.height(10.dp))
+            if (translation != null) {
+                GlassPill(
+                    text = if (showOriginal) "原文" else "译文 · ${translation.engine.name}${if (translation.cached) " · 缓存" else ""}",
+                    color = Color(0xFF2563EB),
+                )
+                Spacer(Modifier.height(6.dp))
+            }
+            MarkdownText(
+                markdown = bodyText,
+                modifier = Modifier.fillMaxWidth(),
+                maxLines = if (expanded) Int.MAX_VALUE else 10,
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (release.body.length > 220) {
+                    GlassTextButton(if (expanded) "收起" else "展开全文", onToggleExpand)
+                }
+                if (translation != null) {
+                    GlassTextButton(if (showOriginal) "查看译文" else "查看原文", { showOriginal = !showOriginal })
+                } else {
+                    GlassTextButton(
+                        text = if (state.translatingId == release.id) "翻译中…" else "翻译为中文",
+                        onClick = onTranslate,
+                        enabled = state.translatingId == null,
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = "发布产物（${release.assets.size}）",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.Medium,
+        )
+        if (release.assets.isEmpty()) {
+            Text(
+                "该版本没有上传任何附件",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        } else {
+            release.assets.forEach { asset ->
+                val taskId = taskIdForAsset(asset)
+                val download = taskId?.let { state.downloads[it] }
+                AssetDownloadRow(
+                    asset = asset,
+                    download = download,
+                    isApk = asset.name.endsWith(".apk", ignoreCase = true),
+                    onDownload = { onDownloadAsset(asset) },
+                    onPause = { taskId?.let(onPause) },
+                    onResume = { taskId?.let(onResume) },
+                    onCancel = { taskId?.let(onCancel) },
+                    onInstall = { taskId?.let(onInstall) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssetDownloadRow(
+    asset: ReleaseAsset,
+    download: DownloadProgress?,
+    isApk: Boolean,
+    onDownload: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onCancel: () -> Unit,
+    onInstall: () -> Unit,
+) {
+    val status = download?.status
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = asset.name,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = if (isApk) FontWeight.SemiBold else FontWeight.Normal,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = buildString {
+                        append(formatBytes(asset.size))
+                        if (asset.contentType.isNotBlank()) append(" · ${asset.contentType}")
+                        if (isApk) append(" · 可安装")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            when (status) {
+                null, DownloadStatus.FAILED, DownloadStatus.CANCELED -> GlassTextButton(
+                    text = if (status == DownloadStatus.FAILED) "重试" else "下载",
+                    onClick = onDownload,
+                )
+                DownloadStatus.QUEUED, DownloadStatus.RUNNING, DownloadStatus.VERIFYING -> GlassTextButton("暂停", onPause)
+                DownloadStatus.PAUSED -> GlassTextButton("继续", onResume)
+                DownloadStatus.COMPLETED -> if (isApk) {
+                    GlassTextButton("安装", onInstall)
+                } else {
+                    GlassTextButton("已保存", {}, enabled = false)
+                }
+            }
+        }
+        if (download != null) {
+            Spacer(Modifier.height(3.dp))
+            when (download.status) {
+                DownloadStatus.QUEUED, DownloadStatus.RUNNING, DownloadStatus.VERIFYING -> {
+                    if (download.totalBytes > 0 && download.status == DownloadStatus.RUNNING) {
+                        LinearProgressIndicator(progress = { download.fraction }, modifier = Modifier.fillMaxWidth())
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            downloadLine(download),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        GlassTextButton("取消", onCancel)
+                    }
+                }
+                DownloadStatus.PAUSED -> {
+                    if (download.totalBytes > 0) {
+                        LinearProgressIndicator(progress = { download.fraction }, modifier = Modifier.fillMaxWidth())
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "已暂停 · ${formatBytes(download.downloadedBytes)} / ${if (download.totalBytes > 0) formatBytes(download.totalBytes) else "未知大小"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        GlassTextButton("取消", onCancel)
+                    }
+                }
+                DownloadStatus.COMPLETED -> Text(
+                    text = download.exportedPath ?: download.filePath ?: "已保存",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                DownloadStatus.FAILED -> Text(
+                    text = "下载失败：${download.error ?: "未知错误"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                DownloadStatus.CANCELED -> Unit
+            }
+        }
+    }
+}
+
+private fun downloadLine(download: DownloadProgress): String = when (download.status) {
+    DownloadStatus.VERIFYING -> "正在校验 SHA-256…"
+    DownloadStatus.QUEUED -> "排队中…"
+    else -> buildString {
+        append(
+            if (download.totalBytes > 0) {
+                "${formatBytes(download.downloadedBytes)} / ${formatBytes(download.totalBytes)}"
+            } else {
+                formatBytes(download.downloadedBytes)
+            },
+        )
+        if (download.speedBytesPerSec > 0) append(" · ${formatBytes(download.speedBytesPerSec)}/s")
+    }
+}
