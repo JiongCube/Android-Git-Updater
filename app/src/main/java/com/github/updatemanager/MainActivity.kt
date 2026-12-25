@@ -7,6 +7,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -25,6 +27,8 @@ import com.github.updatemanager.feature.home.FavoritesRoute
 import com.github.updatemanager.feature.home.FavoritesViewModel
 import com.github.updatemanager.feature.home.HomeRoute
 import com.github.updatemanager.feature.home.HomeViewModel
+import com.github.updatemanager.feature.repo.DiscoverRoute
+import com.github.updatemanager.feature.repo.DiscoverViewModel
 import com.github.updatemanager.feature.repo.RepoBrowserRoute
 import com.github.updatemanager.feature.repo.RepoBrowserViewModel
 import com.github.updatemanager.feature.repo.RepoTab
@@ -78,6 +82,7 @@ private fun AppNavHost(graph: AppGraph) {
                 onOpenSettings = { navController.navigate("settings") },
                 onOpenDownloads = { navController.navigate("downloads") },
                 onOpenFavorites = { navController.navigate("favorites") },
+                onOpenDiscover = { navController.navigate("discover") },
             )
         }
 
@@ -148,6 +153,21 @@ private fun AppNavHost(graph: AppGraph) {
             )
         }
 
+        composable("discover") {
+            val viewModel: DiscoverViewModel = viewModel(
+                factory = viewModelFactory {
+                    initializer {
+                        DiscoverViewModel(github = graph.github)
+                    }
+                },
+            )
+            DiscoverRoute(
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() },
+                onOpenRepo = { repo -> navController.navigate("repo?repo=${Uri.encode(repo)}") },
+            )
+        }
+
         composable("downloads") {
             val viewModel: DownloadsHistoryViewModel = viewModel(
                 factory = viewModelFactory {
@@ -180,6 +200,12 @@ private fun AppNavHost(graph: AppGraph) {
         }
 
         composable("settings") {
+            val context = LocalContext.current
+            val appVersionName = remember {
+                runCatching {
+                    context.packageManager.getPackageInfo(context.packageName, 0).versionName
+                }.getOrNull().orEmpty()
+            }
             val viewModel: SettingsViewModel = viewModel(
                 factory = viewModelFactory {
                     initializer {
@@ -192,11 +218,19 @@ private fun AppNavHost(graph: AppGraph) {
                             downloadManager = graph.downloadManager,
                             logStore = graph.logStore,
                             offlinePluginClient = graph.offlinePluginClient,
+                            github = graph.github,
+                            appVersionName = appVersionName,
                         )
                     }
                 },
             )
-            SettingsRoute(viewModel = viewModel, onBack = { navController.popBackStack() })
+            SettingsRoute(
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() },
+                onOpenSelfRepo = { repo ->
+                    navController.navigate("detail?repo=${Uri.encode(repo)}&pkg=")
+                },
+            )
         }
     }
 }

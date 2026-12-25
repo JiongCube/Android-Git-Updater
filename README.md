@@ -3,7 +3,7 @@
 面向国内网络环境的 Android 端 GitHub 更新管理器：扫描本机已安装 APP 与版本，绑定 GitHub 仓库，校验 Release 更新，多镜像下载稳定版 / 预发布版 / 旧版，直接调起系统安装器；附带 GitHub 仓库浏览、多途径翻译、本地收藏与记录。
 
 - 规格基线：`GitHub更新管理器-开发方案.md`（2026-12-24 汇总定稿）
-- 当前版本：`0.7.0-p6`（主应用）+ `1.0.0`（可选离线翻译插件 APK）（`minSdk 26` / `targetSdk 36`，Kotlin 2.1.20 + Compose 1.8.2 / BOM 2025.05.01）
+- 当前版本：`0.8.0-p7`（主应用）+ `1.0.0`（可选离线翻译插件 APK）（`minSdk 26` / `targetSdk 36`，Kotlin 2.1.20 + Compose 1.8.2 / BOM 2025.05.01）
 - 玻璃渲染：Haze `1.6.10`（实时背景模糊 + 噪点材质 + 高光 tint）
 - Markdown：Markwon `4.6.2`（core / ext-tables / ext-tasklist / ext-strikethrough）
 - 包名：`com.github.updatemanager`
@@ -16,8 +16,27 @@ export ANDROID_HOME=/opt/android-sdk   # 或修改 local.properties 的 sdk.dir
 ./gradlew :core:model:test :core:apk:testDebugUnitTest
 ```
 
-产物：`app/build/outputs/apk/debug/app-debug.apk`，以及便于分发的 `dist/github-update-manager-0.7.0-p6-debug.apk`。
+产物：`app/build/outputs/apk/debug/app-debug.apk`，以及便于分发的 `dist/github-update-manager-0.8.0-p7-debug.apk`。
 可选离线翻译插件（独立模块 `plugin:offline-translate`）：`./gradlew :plugin:offline-translate:assembleDebug` → `dist/github-update-manager-offline-translate-plugin-1.0.0-debug.apk`。
+
+## 0.8.0-p7 新增
+
+### APK 预检详情面板（权限 / 组件 / ABI / SDK）
+- `ApkInspector.inspectDetails()` 深度解析本地 APK：权限按保护级别分类（普通 / 危险 / 签名 / 特殊，危险权限红色标出）、四大组件数量与导出的组件清单、原生 ABI（解析 zip 内 `lib/<abi>/*.so`）、minSdk / targetSdk、debuggable 标记、安装位置、包名、版本、签名 SHA-256。
+- 「下载历史与回滚」每条记录新增「详情」按钮，弹出可滚动的「APK 预检详情」面板；权限数量与危险权限数、导出组件数会在运行日志中记录。
+
+### 发现仓库页
+- 首页顶栏新增搜索图标进入「发现仓库」：内置「热门 Android」「近期更新」「新星崛起」三个榜单（基于 GitHub Search API：`android stars:>500`、`pushed:>30天`、`created:>30天 stars:>100`），支持关键字搜索、清除搜索、分页加载更多与失败重试。
+- 结果卡片展示仓库全名、简介、Star / Fork 数、topics、语言与最近更新时间，点击进入现有仓库浏览页；搜索请求继续走镜像路由与健康度记录，并写入运行日志。
+
+### 关于与更新（应用自身 OTA 检查）
+- 设置页新增「关于与更新」：显示当前安装的版本名与自身仓库 `JiongCube/Android-Git-Updater`，提供「检查应用自身更新」与「打开版本详情」。
+- 检查时拉取自身仓库 Releases（强制刷新），用 `VersionExtractor` + `VersionComparator` 对比当前 versionName 与最新 tag：有新版本时提示「发现新版本 X（当前 Y）」并可直接进入版本详情下载 APK，校验签名后调起系统安装器（不会静默安装）。
+
+### 桌面小组件 + 快捷设置磁贴
+- 新增桌面小组件（`UpdateWidgetProvider`，3×1 最小尺寸，可调整大小）：展示最近一次检查的「待更新 N 个 / 已是最新 / 点按检查更新」与「已绑定 X 个 · MM-dd HH:mm 检查」；点击打开应用。
+- 新增快捷设置磁贴（`UpdateTileService`，标签「GitHub 更新」）：有待更新时高亮并显示「待更新 N」，否则「已是最新」；点击展开并打开应用。
+- 首页刷新与后台定时检查（Worker）都会通过 `HomeWidgetTrigger` 上报「待更新数 + 已绑定数」，持久化到 SharedPreferences 并即时刷新全部小组件与磁贴；尚未检查时组件显示「尚未检查」。
 
 ## 0.7.0-p6 新增
 

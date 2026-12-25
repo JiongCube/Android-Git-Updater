@@ -44,8 +44,14 @@ interface GithubRepository {
     suspend fun getContributors(ref: RepoRef): List<ContributorInfo>
     suspend fun getIssues(ref: RepoRef, page: Int = 1): List<IssueInfo>
     suspend fun getCurrentUser(): GitHubUser
-    /** 通过 GitHub Search API 按名称/描述搜索仓库（用于「已装应用反查仓库」）。 */
-    suspend fun searchRepositories(query: String, limit: Int = 6): List<RepoSummary>
+    /** 通过 GitHub Search API 搜索仓库（用于「已装应用反查仓库」与「发现仓库」）。 */
+    suspend fun searchRepositories(
+        query: String,
+        limit: Int = 6,
+        sort: String = "stars",
+        order: String = "desc",
+        page: Int = 1,
+    ): List<RepoSummary>
     val mirrorRouter: MirrorRouter
 }
 
@@ -131,11 +137,19 @@ class DefaultGithubRepository(
 
     override suspend fun getCurrentUser(): GitHubUser = request("/user") { api.getCurrentUser(it) }
 
-    override suspend fun searchRepositories(query: String, limit: Int): List<RepoSummary> {
+    override suspend fun searchRepositories(
+        query: String,
+        limit: Int,
+        sort: String,
+        order: String,
+        page: Int,
+    ): List<RepoSummary> {
         val cleaned = query.trim()
         if (cleaned.isBlank()) return emptyList()
         val encoded = URLEncoder.encode(cleaned, "UTF-8")
-        val path = "/search/repositories?q=$encoded&per_page=${limit.coerceIn(1, 10)}&sort=stars&order=desc"
+        val safeSort = sort.takeIf { it in setOf("stars", "forks", "updated", "help-wanted-issues") } ?: "stars"
+        val safeOrder = order.takeIf { it == "asc" || it == "desc" } ?: "desc"
+        val path = "/search/repositories?q=$encoded&per_page=${limit.coerceIn(1, 30)}&page=${page.coerceAtLeast(1)}&sort=$safeSort&order=$safeOrder"
         val response: RepoSearchResponse = request(path) { api.searchRepos(it) }
         return response.items
     }

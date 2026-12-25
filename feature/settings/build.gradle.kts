@@ -26,6 +26,7 @@ android {
 
 dependencies {
     implementation(project(":core:model"))
+    implementation(project(":core:apk"))
     implementation(project(":core:storage"))
     implementation(project(":core:download"))
     implementation(project(":core:translate"))

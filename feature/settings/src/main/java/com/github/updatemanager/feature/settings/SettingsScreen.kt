@@ -85,7 +85,11 @@ import com.github.updatemanager.ui.theme.formatBytes
 import com.github.updatemanager.ui.theme.formatEpochDate
 
 @Composable
-fun SettingsRoute(viewModel: SettingsViewModel, onBack: () -> Unit) {
+fun SettingsRoute(
+    viewModel: SettingsViewModel,
+    onBack: () -> Unit,
+    onOpenSelfRepo: (String) -> Unit = {},
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
@@ -223,6 +227,9 @@ fun SettingsRoute(viewModel: SettingsViewModel, onBack: () -> Unit) {
                         viewModel = viewModel,
                         onShowLogs = { showLogs = true },
                     )
+                }
+                item(key = "about") {
+                    AboutSection(state = state, viewModel = viewModel, onOpenSelfRepo = onOpenSelfRepo)
                 }
                 item(key = "data") {
                     DataSection(
@@ -1229,4 +1236,55 @@ private fun logColor(level: LogLevel): Color = when (level) {
 private fun hasNotificationPermission(context: Context): Boolean {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
     return context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+}
+
+@Composable
+private fun AboutSection(
+    state: SettingsUiState,
+    viewModel: SettingsViewModel,
+    onOpenSelfRepo: (String) -> Unit,
+) {
+    GlassCard {
+        SectionTitle("关于与更新", "当前版本与 GitHub 仓库发布对比；新版本可在版本页下载 APK 后覆盖安装")
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "GitHub 更新管理器 ${state.appVersionName.ifBlank { "未知版本" }}",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Text(
+            "仓库：${SettingsViewModel.SELF_REPO_FULL_NAME}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GlassButton(
+                text = if (state.selfUpdateChecking) "检查中…" else "检查应用自身更新",
+                onClick = viewModel::checkSelfUpdate,
+                enabled = !state.selfUpdateChecking,
+            )
+            GlassButton(
+                text = "打开版本详情",
+                onClick = { onOpenSelfRepo(SettingsViewModel.SELF_REPO_FULL_NAME) },
+                primary = false,
+            )
+        }
+        val result = state.selfUpdateResult
+        if (!result.isNullOrBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                result,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (state.selfUpdateHasNew) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "自身更新通过该仓库的 Releases 提供：检查有新版本时可打开版本详情，下载 APK 并校验签名后调起系统安装器（不会静默安装）。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }

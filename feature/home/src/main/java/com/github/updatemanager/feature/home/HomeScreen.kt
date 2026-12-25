@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -95,6 +96,7 @@ fun HomeRoute(
     onOpenSettings: () -> Unit,
     onOpenDownloads: () -> Unit = {},
     onOpenFavorites: () -> Unit = {},
+    onOpenDiscover: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -164,6 +166,9 @@ fun HomeRoute(
                 title = "更新管理",
                 subtitle = "${state.bindings.size} 个已绑定应用 · 待更新 ${state.pendingCount} 个",
                 actions = {
+                    IconButton(onClick = onOpenDiscover) {
+                        Icon(Icons.Filled.Search, contentDescription = "发现仓库", tint = MaterialTheme.colorScheme.onBackground)
+                    }
                     IconButton(onClick = onOpenDownloads) {
                         Icon(Icons.Filled.List, contentDescription = "下载历史与回滚", tint = MaterialTheme.colorScheme.onBackground)
                     }
