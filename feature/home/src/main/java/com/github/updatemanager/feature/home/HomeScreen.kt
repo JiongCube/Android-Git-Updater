@@ -101,9 +101,10 @@ fun HomeRoute(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
-    // region 运行时权限：通知 + 安装未知应用（自动弹窗引导，返回页面时自动刷新状态）
+    // region 权限：通知 + 安装未知应用 + 读取已安装应用列表（自动弹窗引导，返回页面时自动刷新状态）
     var notificationsGranted by remember { mutableStateOf(hasNotificationPermission(context)) }
     var canInstallPackages by remember { mutableStateOf(context.packageManager.canRequestPackageInstalls()) }
+    var canReadApps by remember { mutableStateOf(canReadInstalledApps(context)) }
     var notificationDeniedOnce by remember { mutableStateOf(false) }
     var showPermissionDialog by remember { mutableStateOf(false) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -116,18 +117,19 @@ fun HomeRoute(
             if (event == Lifecycle.Event.ON_RESUME) {
                 notificationsGranted = hasNotificationPermission(context)
                 canInstallPackages = context.packageManager.canRequestPackageInstalls()
+                canReadApps = canReadInstalledApps(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(Unit) {
-        if (!PermissionPromptSession.dismissed && (!notificationsGranted || !canInstallPackages)) {
+        if (!PermissionPromptSession.dismissed && (!notificationsGranted || !canInstallPackages || !canReadApps)) {
             showPermissionDialog = true
         }
     }
-    LaunchedEffect(notificationsGranted, canInstallPackages) {
-        if (notificationsGranted && canInstallPackages) showPermissionDialog = false
+    LaunchedEffect(notificationsGranted, canInstallPackages, canReadApps) {
+        if (notificationsGranted && canInstallPackages && canReadApps) showPermissionDialog = false
     }
     val requestNotifications: () -> Unit = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationDeniedOnce) {
@@ -146,6 +148,7 @@ fun HomeRoute(
             )
         }
     }
+    val openAppDetails: () -> Unit = { openAppDetailsSettings(context) }
     // endregion
 
     LaunchedEffect(state.message) {
@@ -197,7 +200,7 @@ fun HomeRoute(
                         onOpenFavorites = onOpenFavorites,
                     )
                 }
-                if (!notificationsGranted || !canInstallPackages) {
+                if (!notificationsGranted || !canInstallPackages || !canReadApps) {
                     item(key = "permissions") {
                         GlassCard(onClick = { showPermissionDialog = true }) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -210,9 +213,12 @@ fun HomeRoute(
                                     )
                                     Text(
                                         buildString {
-                                            if (!notificationsGranted) append("通知权限未开启")
-                                            if (!notificationsGranted && !canInstallPackages) append(" · ")
-                                            if (!canInstallPackages) append("安装未知应用权限未开启")
+                                            val missing = buildList {
+                                                if (!notificationsGranted) add("通知权限未开启")
+                                                if (!canInstallPackages) add("安装未知应用权限未开启")
+                                                if (!canReadApps) add("读取已安装应用列表未授权")
+                                            }
+                                            append(missing.joinToString(" · "))
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -281,8 +287,10 @@ fun HomeRoute(
         PermissionGuideDialog(
             notificationsGranted = notificationsGranted,
             canInstallPackages = canInstallPackages,
+            canReadApps = canReadApps,
             onRequestNotifications = requestNotifications,
             onOpenInstallSettings = openInstallSettings,
+            onOpenAppDetails = openAppDetails,
             onDismiss = {
                 showPermissionDialog = false
                 PermissionPromptSession.dismissed = true
@@ -300,8 +308,10 @@ private object PermissionPromptSession {
 private fun PermissionGuideDialog(
     notificationsGranted: Boolean,
     canInstallPackages: Boolean,
+    canReadApps: Boolean,
     onRequestNotifications: () -> Unit,
     onOpenInstallSettings: () -> Unit,
+    onOpenAppDetails: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     AlertDialog(
@@ -310,7 +320,7 @@ private fun PermissionGuideDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    "用于展示下载进度通知与调起系统安装器更新 APK。拒绝后仍可浏览，但对应功能会受限；首页会保留提示入口，随时可重新授权。",
+                    "用于展示下载进度通知、读取已安装应用列表以绑定仓库、以及调起系统安装器更新 APK。拒绝后仍可浏览，但对应功能会受限；首页会保留提示入口，随时可重新授权。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -328,11 +338,18 @@ private fun PermissionGuideDialog(
                     actionText = if (canInstallPackages) null else "去授权",
                     onAction = onOpenInstallSettings,
                 )
+                PermissionItem(
+                    title = "读取已安装应用列表",
+                    description = "扫描本机应用名称、版本与签名，用于绑定仓库并检查更新",
+                    granted = canReadApps,
+                    actionText = if (canReadApps) null else "去授权",
+                    onAction = onOpenAppDetails,
+                )
             }
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text(if (notificationsGranted && canInstallPackages) "完成" else "稍后再说")
+                Text(if (notificationsGranted && canInstallPackages && canReadApps) "完成" else "稍后再说")
             }
         },
     )
@@ -356,6 +373,25 @@ private fun PermissionItem(
         } else if (actionText != null) {
             GlassButton(actionText, onAction)
         }
+    }
+}
+
+/** 是否具备读取已安装应用列表的能力（Android 11+ 依赖清单中的 QUERY_ALL_PACKAGES）。 */
+@Suppress("QueryAllPackagesPermission")
+private fun canReadInstalledApps(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return true
+    return context.checkSelfPermission(Manifest.permission.QUERY_ALL_PACKAGES) == PackageManager.PERMISSION_GRANTED
+}
+
+/** 打开应用详情页（部分 OEM 在「权限」里提供「读取应用列表」开关）。 */
+private fun openAppDetailsSettings(context: Context) {
+    runCatching {
+        context.startActivity(
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${context.packageName}"),
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
     }
 }
 

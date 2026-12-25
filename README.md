@@ -3,7 +3,7 @@
 面向国内网络环境的 Android 端 GitHub 更新管理器：扫描本机已安装 APP 与版本，绑定 GitHub 仓库，校验 Release 更新，多镜像下载稳定版 / 预发布版 / 旧版，直接调起系统安装器；附带 GitHub 仓库浏览、多途径翻译、本地收藏与记录。
 
 - 规格基线：`GitHub更新管理器-开发方案.md`（2026-12-24 汇总定稿）
-- 当前版本：`0.8.0-p7`（主应用）+ `1.0.0`（可选离线翻译插件 APK）（`minSdk 26` / `targetSdk 36`，Kotlin 2.1.20 + Compose 1.8.2 / BOM 2025.05.01）
+- 当前版本：`0.9.0-p8`（主应用）+ `1.0.0`（可选离线翻译插件 APK）（`minSdk 26` / `targetSdk 36`，Kotlin 2.1.20 + Compose 1.8.2 / BOM 2025.05.01）
 - 玻璃渲染：Haze `1.6.10`（实时背景模糊 + 噪点材质 + 高光 tint）
 - Markdown：Markwon `4.6.2`（core / ext-tables / ext-tasklist / ext-strikethrough）
 - 包名：`com.github.updatemanager`
@@ -16,8 +16,28 @@ export ANDROID_HOME=/opt/android-sdk   # 或修改 local.properties 的 sdk.dir
 ./gradlew :core:model:test :core:apk:testDebugUnitTest
 ```
 
-产物：`app/build/outputs/apk/debug/app-debug.apk`，以及便于分发的 `dist/github-update-manager-0.8.0-p7-debug.apk`。
+产物：`app/build/outputs/apk/debug/app-debug.apk`，以及便于分发的 `dist/github-update-manager-0.9.0-p8-debug.apk`。
 可选离线翻译插件（独立模块 `plugin:offline-translate`）：`./gradlew :plugin:offline-translate:assembleDebug` → `dist/github-update-manager-offline-translate-plugin-1.0.0-debug.apk`。
+
+## 0.9.0-p8 新增
+
+### 权限引导加入「读取已安装应用列表」
+- 清单新增 `QUERY_ALL_PACKAGES`（安装时授予，无运行时弹窗），确保 Android 11+ 能完整扫描本机应用名称、版本、签名；首页自动权限弹窗与设置 → 权限区块新增第 3 项「读取已安装应用列表」，显示当前状态（已授权 / 未授权）与说明。
+- 未授权时首页提示条与弹窗会列出该项，点击「去授权」跳转系统应用详情页（部分 OEM 在「权限」中提供读取应用列表开关）；返回首页或设置页时通过生命周期自动刷新状态；自动弹窗条件、全部授予后的自动关闭也同步纳入该项。
+- 绑定弹窗的应用选择列表现在可列出全部已安装非系统应用（不再局限于有 launcher 图标的可见应用）。
+
+### 应用自身 OTA 完整流程
+- 设置 → 关于与更新：检查到新版本后用 Asset 匹配规则（按本应用包名）挑出最新 Release 的 APK 安装包，展示文件名、大小与是否提供 SHA-256。
+- 新增「下载新版本 APK」：走镜像路由（多镜像并发测速 + 自动故障转移）与 GitHub SHA-256 摘要校验，展示实时进度、速度，可取消 / 失败重试；下载完成后解析 APK：包名必须与应用一致、签名指纹必须与本机已装版本一致，校验通过才允许安装。
+- 校验通过后显示「安装新版本 x.y.z」，点击经权限检查后调起系统安装器（不会静默安装）；校验失败的 APK 会被阻止并支持重新下载。
+- 版本比较修正：基础版本相同时按完整 tag（含 `-pN` 后缀）判断，避免同版本标签（如 `v0.9.0-p8` 与当前 `0.9.0-p8`）误报新版本。
+
+### 镜像配置一键复制 / 导入
+- 设置 → 多镜像管理新增「复制镜像配置 JSON」与「从剪贴板导入镜像」：导出当前全部镜像（三类镜像 + 官方优先策略）；导入时校验 JSON 与模板合法性（需 http/https），自动跳过非法模板并提示导入数量。
+
+### 备份文件导出 / 导入（SAF）
+- 导出 JSON 备份弹窗新增「保存为文件」：通过系统文件选择器（CreateDocument）把备份保存为 `github-update-manager-backup-*.json`。
+- 设置 → 数据与备份新增「从文件导入」：通过系统文件选择器（OpenDocument）读取备份文件并导入（仍支持粘贴文本导入与 Obtainium 配置导入）。
 
 ## 0.8.0-p7 新增
 

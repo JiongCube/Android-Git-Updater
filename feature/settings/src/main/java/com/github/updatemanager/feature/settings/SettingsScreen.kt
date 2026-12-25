@@ -35,6 +35,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -64,6 +65,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.github.updatemanager.core.model.DownloadStatus
 import com.github.updatemanager.core.model.LogEntry
 import com.github.updatemanager.core.model.LogLevel
 import com.github.updatemanager.core.model.MirrorHealth
@@ -95,6 +97,7 @@ fun SettingsRoute(
 
     var notificationsGranted by remember { mutableStateOf(hasNotificationPermission(context)) }
     var canInstallPackages by remember { mutableStateOf(context.packageManager.canRequestPackageInstalls()) }
+    var canReadApps by remember { mutableStateOf(canReadInstalledApps(context)) }
     var notificationDeniedOnce by remember { mutableStateOf(false) }
     var showTranslationCache by remember { mutableStateOf(false) }
     var showDownloadFiles by remember { mutableStateOf(false) }
@@ -114,6 +117,7 @@ fun SettingsRoute(
             if (event == Lifecycle.Event.ON_RESUME) {
                 notificationsGranted = hasNotificationPermission(context)
                 canInstallPackages = context.packageManager.canRequestPackageInstalls()
+                canReadApps = canReadInstalledApps(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -137,6 +141,16 @@ fun SettingsRoute(
             context.startActivity(
                 Intent(
                     Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}"),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+    }
+    val openAppDetails: () -> Unit = {
+        runCatching {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     Uri.parse("package:${context.packageName}"),
                 ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
@@ -167,6 +181,29 @@ fun SettingsRoute(
             viewModel.setDownloadDir(uri.toString())
         }
     }
+    var exportForFile by remember { mutableStateOf<String?>(null) }
+    val exportFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val text = exportForFile
+        if (uri != null && text != null) {
+            val ok = runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+            }.isSuccess
+            Toast.makeText(context, if (ok) "备份已保存到文件" else "保存备份文件失败", Toast.LENGTH_SHORT).show()
+        }
+        exportForFile = null
+    }
+    val importFileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val text = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            }.getOrNull()
+            if (text.isNullOrBlank()) {
+                Toast.makeText(context, "无法读取所选备份文件", Toast.LENGTH_SHORT).show()
+            } else {
+                viewModel.importBackup(text)
+            }
+        }
+    }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -186,8 +223,10 @@ fun SettingsRoute(
                     PermissionsSection(
                         notificationsGranted = notificationsGranted,
                         canInstallPackages = canInstallPackages,
+                        canReadApps = canReadApps,
                         onRequestNotifications = requestNotifications,
                         onOpenInstallSettings = openInstallSettings,
+                        onOpenAppDetails = openAppDetails,
                     )
                 }
                 item(key = "mirror") { MirrorSection(state, viewModel) }
@@ -236,6 +275,7 @@ fun SettingsRoute(
                         state = state,
                         onExport = viewModel::exportBackup,
                         onImportClick = { showImportBackup = true; backupInput = "" },
+                        onImportFromFile = { importFileLauncher.launch(arrayOf("*/*")) },
                         onObtainiumClick = { showImportObtainium = true; obtainiumInput = "" },
                         onClearCaches = viewModel::clearCaches,
                     )
@@ -273,7 +313,16 @@ fun SettingsRoute(
                     viewModel.dismissExport()
                 }) { Text("复制并关闭") }
             },
-            dismissButton = { TextButton(onClick = viewModel::dismissExport) { Text("关闭") } },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        exportForFile = exported
+                        exportFileLauncher.launch("github-update-manager-backup-${System.currentTimeMillis()}.json")
+                        viewModel.dismissExport()
+                    }) { Text("保存为文件") }
+                    TextButton(onClick = viewModel::dismissExport) { Text("关闭") }
+                }
+            },
         )
     }
 
@@ -590,6 +639,8 @@ private fun MirrorSection(state: SettingsUiState, viewModel: SettingsViewModel) 
     var kind by remember { mutableStateOf(MirrorKind.ASSET) }
     var name by remember { mutableStateOf("") }
     var template by remember { mutableStateOf("") }
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
 
     GlassCard {
         SectionTitle("多镜像管理", "API / 网页 / Release 资产三类独立配置，官方优先 + 失败自动切换")
@@ -639,6 +690,21 @@ private fun MirrorSection(state: SettingsUiState, viewModel: SettingsViewModel) 
                 template = ""
             }
         })
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            GlassTextButton("复制镜像配置 JSON", {
+                clipboard.setText(AnnotatedString(viewModel.exportMirrorsJson()))
+                Toast.makeText(context, "镜像配置已复制到剪贴板", Toast.LENGTH_SHORT).show()
+            })
+            GlassTextButton("从剪贴板导入镜像", {
+                val text = clipboard.getText()?.text
+                if (text.isNullOrBlank()) {
+                    Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
+                } else {
+                    viewModel.importMirrorsJson(text)
+                }
+            })
+        }
 
         Spacer(Modifier.height(12.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -897,6 +963,7 @@ private fun DataSection(
     state: SettingsUiState,
     onExport: () -> Unit,
     onImportClick: () -> Unit,
+    onImportFromFile: () -> Unit,
     onObtainiumClick: () -> Unit,
     onClearCaches: () -> Unit,
 ) {
@@ -906,6 +973,7 @@ private fun DataSection(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             GlassButton(if (state.busy) "导出中…" else "导出 JSON 备份", onExport, enabled = !state.busy, primary = false)
             GlassButton("导入 JSON 备份", onImportClick, primary = false)
+            GlassButton("从文件导入", onImportFromFile, primary = false)
         }
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1051,11 +1119,13 @@ private fun StorageSection(
 private fun PermissionsSection(
     notificationsGranted: Boolean,
     canInstallPackages: Boolean,
+    canReadApps: Boolean,
     onRequestNotifications: () -> Unit,
     onOpenInstallSettings: () -> Unit,
+    onOpenAppDetails: () -> Unit,
 ) {
     GlassCard {
-        SectionTitle("权限", "通知与安装未知应用；首页会自动弹窗引导，也可随时在这里重新授权")
+        SectionTitle("权限", "通知、安装未知应用与读取已安装应用列表；首页会自动弹窗引导，也可随时在这里重新授权")
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
@@ -1086,6 +1156,26 @@ private fun PermissionsSection(
                 GlassPill("已授权", Color(0xFF16A34A))
             } else {
                 GlassButton("去授权", onOpenInstallSettings, primary = false)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("读取已安装应用列表", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    if (canReadApps) {
+                        "已授权：可扫描本机应用名称、版本与签名并绑定仓库"
+                    } else {
+                        "未授权：无法完整列出已安装应用（需在应用信息 / 权限中允许读取应用列表）"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (canReadApps) {
+                GlassPill("已授权", Color(0xFF16A34A))
+            } else {
+                GlassButton("去授权", onOpenAppDetails, primary = false)
             }
         }
     }
@@ -1245,7 +1335,7 @@ private fun AboutSection(
     onOpenSelfRepo: (String) -> Unit,
 ) {
     GlassCard {
-        SectionTitle("关于与更新", "当前版本与 GitHub 仓库发布对比；新版本可在版本页下载 APK 后覆盖安装")
+        SectionTitle("关于与更新", "检查自身仓库 Release 并下载新版本；下载完成后校验签名再调起系统安装器")
         Spacer(Modifier.height(6.dp))
         Text(
             "GitHub 更新管理器 ${state.appVersionName.ifBlank { "未知版本" }}",
@@ -1264,6 +1354,7 @@ private fun AboutSection(
                 text = if (state.selfUpdateChecking) "检查中…" else "检查应用自身更新",
                 onClick = viewModel::checkSelfUpdate,
                 enabled = !state.selfUpdateChecking,
+                primary = false,
             )
             GlassButton(
                 text = "打开版本详情",
@@ -1280,11 +1371,91 @@ private fun AboutSection(
                 color = if (state.selfUpdateHasNew) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        Spacer(Modifier.height(4.dp))
+        val asset = state.selfUpdateAsset
+        if (state.selfUpdateHasNew && asset != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "安装包：${asset.name}（${formatBytes(asset.size)}）" +
+                    if (asset.digest.isNullOrBlank()) " · 未提供 SHA-256" else " · 提供 SHA-256 校验",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(6.dp))
+            val download = state.selfDownload
+            when {
+                state.selfApkPath != null -> {
+                    Text(
+                        "已下载并通过签名校验：${state.selfApkVersion}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    GlassButton("安装新版本 ${state.selfApkVersion}", viewModel::installSelfUpdate)
+                }
+                download != null && (download.status == DownloadStatus.QUEUED || download.status == DownloadStatus.RUNNING || download.status == DownloadStatus.VERIFYING) -> {
+                    if (download.totalBytes > 0 && download.status == DownloadStatus.RUNNING) {
+                        LinearProgressIndicator(progress = { download.fraction }, modifier = Modifier.fillMaxWidth())
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            when {
+                                download.status == DownloadStatus.VERIFYING -> "正在校验 SHA-256…"
+                                download.status == DownloadStatus.QUEUED -> "排队中…"
+                                else -> buildString {
+                                    append("下载中 ")
+                                    if (download.totalBytes > 0) {
+                                        append("${formatBytes(download.downloadedBytes)} / ${formatBytes(download.totalBytes)}")
+                                    } else {
+                                        append(formatBytes(download.downloadedBytes))
+                                    }
+                                    if (download.speedBytesPerSec > 0) append(" · ${formatBytes(download.speedBytesPerSec)}/s")
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        GlassTextButton("取消", viewModel::cancelSelfDownload)
+                    }
+                }
+                download != null && download.status == DownloadStatus.FAILED -> {
+                    Text(
+                        "下载失败：${download.error ?: "未知错误"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    GlassButton("重试下载", viewModel::downloadSelfUpdate)
+                }
+                download != null && download.status == DownloadStatus.COMPLETED -> {
+                    Text(
+                        "APK 校验未通过或正在解析，可重新下载后重试。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    GlassButton("重新下载", viewModel::downloadSelfUpdate)
+                }
+                else -> GlassButton("下载新版本 APK", viewModel::downloadSelfUpdate)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
         Text(
-            "自身更新通过该仓库的 Releases 提供：检查有新版本时可打开版本详情，下载 APK 并校验签名后调起系统安装器（不会静默安装）。",
+            "自身更新流程：对比版本 → 下载 APK（镜像路由 + GitHub SHA-256 摘要校验 + 多镜像并发测速）→ 解析 APK 校验包名与本机签名 → 你确认后调起系统安装器（不会静默安装）。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+/** 是否具备读取已安装应用列表的能力（Android 11+ 依赖清单中的 QUERY_ALL_PACKAGES）。 */
+@Suppress("QueryAllPackagesPermission")
+private fun canReadInstalledApps(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return true
+    return context.checkSelfPermission(Manifest.permission.QUERY_ALL_PACKAGES) == PackageManager.PERMISSION_GRANTED
 }

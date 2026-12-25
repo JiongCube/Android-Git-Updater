@@ -219,6 +219,9 @@ private fun AppNavHost(graph: AppGraph) {
                             logStore = graph.logStore,
                             offlinePluginClient = graph.offlinePluginClient,
                             github = graph.github,
+                            appContext = context.applicationContext,
+                            inspector = graph.inspector,
+                            signatureRepo = graph.signatureRepo,
                             appVersionName = appVersionName,
                         )
                     }
