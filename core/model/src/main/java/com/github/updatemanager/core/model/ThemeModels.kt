@@ -3,33 +3,51 @@ package com.github.updatemanager.core.model
 import kotlinx.serialization.Serializable
 
 @Serializable
-enum class GlassTier { AUTO, FULL, REDUCED, SCRIM }
+enum class GlassTier { AUTO, FULL, REDUCED, SCRIM, NONE }
 
 @Serializable
 data class ThemeConfig(
-    val presetId: String = PRESET_LIQUID_IOS,
+    val presetId: String = PRESET_CLEAN,
     val darkTheme: Boolean = false,
-    val accentColor: Long = 0xFF0A84FF,
-    val blurRadius: Float = 30f,
-    val cornerRadius: Float = 24f,
-    val opacity: Float = 0.46f,
-    val highlightStrength: Float = 0.72f,
-    val refraction: Float = 0.42f,
-    val dispersion: Float = 0.24f,
-    val ambientGlow: Boolean = true,
+    val accentColor: Long = 0xFF2563EB,
+    val blurRadius: Float = 0f,
+    val cornerRadius: Float = 18f,
+    val opacity: Float = 0.98f,
+    val highlightStrength: Float = 0.1f,
+    val refraction: Float = 0f,
+    val dispersion: Float = 0f,
+    val ambientGlow: Boolean = false,
     val ambientColor: Long = 0xFF7C3AED,
     val fontScale: Float = 1f,
     val listDensity: Float = 1f,
     val motionScale: Float = 1f,
-    val glassTier: GlassTier = GlassTier.AUTO,
+    val glassTier: GlassTier = GlassTier.NONE,
 ) {
     companion object {
+        const val PRESET_CLEAN = "clean"
         const val PRESET_LIQUID_IOS = "liquid_ios"
         const val PRESET_ORIGINOS = "originos"
         const val PRESET_DARK_FROST = "dark_frost"
         const val PRESET_POWER_SAVE = "power_save"
 
         val PRESETS: List<ThemePreset> = listOf(
+            ThemePreset(
+                id = PRESET_CLEAN,
+                name = "清爽无玻璃（默认）",
+                config = ThemeConfig(
+                    presetId = PRESET_CLEAN,
+                    darkTheme = false,
+                    accentColor = 0xFF2563EB,
+                    blurRadius = 0f,
+                    cornerRadius = 18f,
+                    opacity = 0.98f,
+                    highlightStrength = 0.1f,
+                    refraction = 0f,
+                    dispersion = 0f,
+                    ambientGlow = false,
+                    glassTier = GlassTier.NONE,
+                ),
+            ),
             ThemePreset(
                 id = PRESET_LIQUID_IOS,
                 name = "iOS 液态玻璃",
@@ -45,6 +63,7 @@ data class ThemeConfig(
                     dispersion = 0.28f,
                     ambientGlow = true,
                     ambientColor = 0xFF7C3AED,
+                    glassTier = GlassTier.AUTO,
                 ),
             ),
             ThemePreset(
@@ -62,6 +81,7 @@ data class ThemeConfig(
                     dispersion = 0.16f,
                     ambientGlow = true,
                     ambientColor = 0xFF38BDF8,
+                    glassTier = GlassTier.AUTO,
                 ),
             ),
             ThemePreset(
@@ -79,6 +99,7 @@ data class ThemeConfig(
                     dispersion = 0.2f,
                     ambientGlow = true,
                     ambientColor = 0xFF7C3AED,
+                    glassTier = GlassTier.AUTO,
                 ),
             ),
             ThemePreset(

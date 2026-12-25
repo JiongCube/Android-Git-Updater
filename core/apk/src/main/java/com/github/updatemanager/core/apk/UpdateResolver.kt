@@ -73,6 +73,7 @@ object UpdateResolver {
             targetVersionName = targetVersion,
             asset = asset,
             assetCount = target.assets.size,
+            releaseBody = target.body,
             status = status,
             message = message,
         )

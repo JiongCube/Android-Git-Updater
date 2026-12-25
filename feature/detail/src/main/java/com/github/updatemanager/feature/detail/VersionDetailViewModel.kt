@@ -83,6 +83,7 @@ data class VersionDetailUiState(
     val downloads: Map<String, DownloadProgress> = emptyMap(),
     val installPrompt: DetailInstallPrompt? = null,
     val precheck: AssetPrecheck? = null,
+    val lastCheckedAt: Long? = null,
     val error: String? = null,
     val message: String? = null,
 )
@@ -164,6 +165,8 @@ class VersionDetailViewModel(
                             ?.let { release.id to it }
                     }
                     .toMap()
+                val checkedAt = System.currentTimeMillis()
+                runCatching { watchRepo.markChecked(repo.fullName, null) }
                 AppLogger.info(
                     "Detail",
                     "加载版本列表：${repo.fullName}",
@@ -180,6 +183,7 @@ class VersionDetailViewModel(
                         repoHtmlUrl = repoInfo?.htmlUrl ?: repo.htmlUrl,
                         releases = releases,
                         translations = it.translations + cachedTranslations,
+                        lastCheckedAt = checkedAt,
                         error = null,
                     )
                 }

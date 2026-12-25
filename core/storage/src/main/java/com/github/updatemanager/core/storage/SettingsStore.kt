@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.github.updatemanager.core.model.MirrorSettings
@@ -36,6 +37,12 @@ class SettingsStore(private val context: Context) {
         val DOWNLOAD_DIR = stringPreferencesKey("download_dir_uri")
         val BG_CHECK = booleanPreferencesKey("background_check_enabled")
         val SHIZUKU_INSTALL = booleanPreferencesKey("shizuku_install_enabled")
+        val LAST_CHECK_AT = longPreferencesKey("last_check_at")
+        val WIFI_ONLY = booleanPreferencesKey("wifi_only_download")
+        val QUIET_ENABLED = booleanPreferencesKey("quiet_hours_enabled")
+        val QUIET_START = intPreferencesKey("quiet_hours_start")
+        val QUIET_END = intPreferencesKey("quiet_hours_end")
+        val THEME_MIGRATED_CLEAN = booleanPreferencesKey("theme_migrated_clean_default")
     }
 
     val themeConfig: Flow<ThemeConfig> = context.settingsDataStore.data.map { prefs ->
@@ -68,6 +75,28 @@ class SettingsStore(private val context: Context) {
         prefs[Keys.BG_CHECK] ?: true
     }
 
+    /** 上次检查更新的时间戳（首页/设置展示）。 */
+    val lastCheckAt: Flow<Long> = context.settingsDataStore.data.map { prefs ->
+        prefs[Keys.LAST_CHECK_AT] ?: 0L
+    }
+
+    /** 仅 Wi-Fi 下载开关。 */
+    val wifiOnlyDownload: Flow<Boolean> = context.settingsDataStore.data.map { prefs ->
+        prefs[Keys.WIFI_ONLY] ?: false
+    }
+
+    val quietHoursEnabled: Flow<Boolean> = context.settingsDataStore.data.map { prefs ->
+        prefs[Keys.QUIET_ENABLED] ?: false
+    }
+
+    val quietStartHour: Flow<Int> = context.settingsDataStore.data.map { prefs ->
+        prefs[Keys.QUIET_START] ?: 22
+    }
+
+    val quietEndHour: Flow<Int> = context.settingsDataStore.data.map { prefs ->
+        prefs[Keys.QUIET_END] ?: 8
+    }
+
     /** 是否优先尝试 Shizuku 静默安装（失败会自动回退系统安装器）。 */
     val shizukuInstallEnabled: Flow<Boolean> = context.settingsDataStore.data.map { prefs ->
         prefs[Keys.SHIZUKU_INSTALL] ?: false
@@ -76,6 +105,23 @@ class SettingsStore(private val context: Context) {
     /** 自定义下载目录（SAF 树 URI 字符串）；null 表示使用默认的应用专属目录。 */
     val downloadDirUri: Flow<String?> = context.settingsDataStore.data.map { prefs ->
         prefs[Keys.DOWNLOAD_DIR]
+    }
+
+    /** 一次性迁移：旧版默认的「iOS 液态玻璃」预设切换到新的默认「清爽无玻璃」预设（用户主动选的其他预设保持不变）。 */
+    suspend fun migrateThemeToCleanDefaultOnce() {
+        context.settingsDataStore.edit { prefs ->
+            if (prefs[Keys.THEME_MIGRATED_CLEAN] == true) return@edit
+            val raw = prefs[Keys.THEME]
+            if (raw == null) {
+                prefs[Keys.THEME_MIGRATED_CLEAN] = true
+                return@edit
+            }
+            val current = runCatching { json.decodeFromString<ThemeConfig>(raw) }.getOrNull()
+            if (current != null && current.presetId == ThemeConfig.PRESET_LIQUID_IOS) {
+                prefs[Keys.THEME] = json.encodeToString(ThemeConfig.default())
+            }
+            prefs[Keys.THEME_MIGRATED_CLEAN] = true
+        }
     }
 
     suspend fun setThemeConfig(config: ThemeConfig) {
@@ -104,6 +150,26 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setShizukuInstallEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { prefs -> prefs[Keys.SHIZUKU_INSTALL] = enabled }
+    }
+
+    suspend fun setLastCheckAt(timestamp: Long) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.LAST_CHECK_AT] = timestamp }
+    }
+
+    suspend fun setWifiOnlyDownload(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.WIFI_ONLY] = enabled }
+    }
+
+    suspend fun setQuietHoursEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.QUIET_ENABLED] = enabled }
+    }
+
+    suspend fun setQuietStartHour(hour: Int) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.QUIET_START] = hour.coerceIn(0, 23) }
+    }
+
+    suspend fun setQuietEndHour(hour: Int) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.QUIET_END] = hour.coerceIn(0, 23) }
     }
 
     suspend fun setDownloadDirUri(uri: String?) {

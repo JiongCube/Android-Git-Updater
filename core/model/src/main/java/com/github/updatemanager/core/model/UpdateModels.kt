@@ -63,6 +63,8 @@ data class UpdateCandidate(
     val status: UpdateStatus = UpdateStatus.UNKNOWN,
     val message: String? = null,
     val trackOnly: Boolean = false,
+    /** 目标版本更新日志正文（Markdown），用于主界面「更新内容」弹层。 */
+    val releaseBody: String = "",
 )
 
 @Serializable

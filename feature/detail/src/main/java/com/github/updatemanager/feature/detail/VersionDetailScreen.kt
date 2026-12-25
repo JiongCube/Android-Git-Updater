@@ -1,8 +1,13 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.github.updatemanager.feature.detail
 
 import android.widget.Toast
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -54,8 +59,13 @@ import com.github.updatemanager.ui.theme.GlassPill
 import com.github.updatemanager.ui.theme.GlassTextButton
 import com.github.updatemanager.ui.theme.GlassTopBar
 import com.github.updatemanager.ui.theme.MarkdownText
+import com.github.updatemanager.ui.theme.ReleaseNotesSheet
+import com.github.updatemanager.ui.theme.edgeFadeTop
 import com.github.updatemanager.ui.theme.formatBytes
 import com.github.updatemanager.ui.theme.formatIsoDate
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun VersionDetailRoute(
@@ -71,6 +81,7 @@ fun VersionDetailRoute(
     val previousById = remember(visible) {
         visible.mapIndexed { index, release -> release.id to visible.getOrNull(index + 1) }.toMap()
     }
+    var notesReleaseId by remember { mutableStateOf<Long?>(null) }
 
     LaunchedEffect(state.message) {
         val message = state.message
@@ -99,7 +110,7 @@ fun VersionDetailRoute(
                 },
             )
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().edgeFadeTop(18.dp),
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -141,19 +152,22 @@ fun VersionDetailRoute(
                     }
                 }
                 items(visible, key = { it.id }) { release ->
-                    ReleaseCard(
-                        release = release,
-                        previousRelease = previousById[release.id],
-                        state = state,
-                        onToggleExpand = { viewModel.toggleExpand(release.id) },
-                        onTranslate = { viewModel.translate(release) },
-                        taskIdForAsset = { asset -> viewModel.taskIdFor(release, asset) },
-                        onDownloadAsset = { asset -> viewModel.openPrecheck(release, asset) },
-                        onPause = { taskId -> viewModel.pauseDownload(taskId) },
-                        onResume = { taskId -> viewModel.resumeDownload(taskId) },
-                        onCancel = { taskId -> viewModel.cancelDownload(taskId) },
-                        onInstall = { taskId -> viewModel.recheckDownloaded(taskId) },
-                    )
+                    Box(modifier = Modifier.animateItem()) {
+                        ReleaseCard(
+                            release = release,
+                            previousRelease = previousById[release.id],
+                            state = state,
+                            onToggleExpand = { viewModel.toggleExpand(release.id) },
+                            onTranslate = { viewModel.translate(release) },
+                            onShowNotes = { notesReleaseId = release.id },
+                            taskIdForAsset = { asset -> viewModel.taskIdFor(release, asset) },
+                            onDownloadAsset = { asset -> viewModel.openPrecheck(release, asset) },
+                            onPause = { taskId -> viewModel.pauseDownload(taskId) },
+                            onResume = { taskId -> viewModel.resumeDownload(taskId) },
+                            onCancel = { taskId -> viewModel.cancelDownload(taskId) },
+                            onInstall = { taskId -> viewModel.recheckDownloaded(taskId) },
+                        )
+                    }
                 }
             }
         }
@@ -201,6 +215,42 @@ fun VersionDetailRoute(
             onConfirm = viewModel::confirmPrecheck,
             onDismiss = viewModel::dismissPrecheck,
         )
+    }
+
+    val notesRelease = notesReleaseId?.let { id -> state.releases.firstOrNull { it.id == id } }
+    if (notesRelease != null) {
+        val translation = state.translations[notesRelease.id]
+        ReleaseNotesSheet(
+            appLabel = state.title.ifBlank { state.repoFullName },
+            repoFullName = state.repoFullName,
+            versionLine = notesRelease.displayTitle,
+            metaLine = buildString {
+                append(notesRelease.tagName)
+                append(" · ")
+                append(formatIsoDate(notesRelease.publishedAt ?: notesRelease.createdAt))
+                if (notesRelease.prerelease) append(" · 预发布")
+                if (translation != null) append(" · 译文（${translation.engine.name}）")
+            },
+            badgeText = if (notesRelease.prerelease) "预发布" else "稳定版",
+            badgeColor = if (notesRelease.prerelease) Color(0xFFD97706) else Color(0xFF16A34A),
+            markdown = translation?.text ?: notesRelease.body.ifBlank { "（该版本没有填写更新日志）" },
+            onDismiss = { notesReleaseId = null },
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (notesRelease.body.isNotBlank()) {
+                    if (translation == null) {
+                        GlassTextButton(
+                            text = if (state.translatingId == notesRelease.id) "翻译中…" else "翻译为中文",
+                            onClick = { viewModel.translate(notesRelease) },
+                            enabled = state.translatingId == null,
+                        )
+                    } else {
+                        GlassTextButton("清除译文", { viewModel.clearTranslation(notesRelease.id) })
+                    }
+                }
+                GlassTextButton("关闭", { notesReleaseId = null })
+            }
+        }
     }
 }
 
@@ -321,6 +371,14 @@ private fun RepoHeader(
             else -> "本机未找到该应用：${state.packageName}"
         }
         Text(installedText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        state.lastCheckedAt?.let { at ->
+            Spacer(Modifier.height(2.dp))
+            Text(
+                "上次检查：${formatDetailTime(at)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             GlassButton("打开仓库主页", onOpenRepo, primary = false)
@@ -361,6 +419,7 @@ private fun ReleaseCard(
     state: VersionDetailUiState,
     onToggleExpand: () -> Unit,
     onTranslate: () -> Unit,
+    onShowNotes: () -> Unit,
     taskIdForAsset: (ReleaseAsset) -> String?,
     onDownloadAsset: (ReleaseAsset) -> Unit,
     onPause: (String) -> Unit,
@@ -377,7 +436,7 @@ private fun ReleaseCard(
     val canDiff = previousRelease != null && previousBody.isNotBlank() && release.body.isNotBlank()
     val diff = if (canDiff) remember(release.body, previousBody) { diffMarkdownLines(release.body, previousBody) } else emptyList()
 
-    GlassCard {
+    GlassCard(modifier = Modifier.animateContentSize()) {
         Row(verticalAlignment = Alignment.Top) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -422,7 +481,7 @@ private fun ReleaseCard(
                 maxLines = if (expanded) Int.MAX_VALUE else 10,
             )
             Spacer(Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                 if (release.body.length > 220) {
                     GlassTextButton(if (expanded) "收起" else "展开全文", onToggleExpand)
                 }
@@ -440,6 +499,7 @@ private fun ReleaseCard(
                     val removed = diff.count { it.second == DiffKind.REMOVED }
                     GlassTextButton("对比上一版 +$added −$removed", { showDiff = true })
                 }
+                GlassTextButton("更新内容", onShowNotes)
             }
             if (canDiff && showDiff) {
                 AlertDialog(
@@ -634,3 +694,6 @@ private fun diffMarkdownLines(current: String, previous: String): List<Pair<Stri
     prev.forEach { line -> if (line !in curSet) result += line to DiffKind.REMOVED }
     return result
 }
+
+private fun formatDetailTime(timestamp: Long): String =
+    SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(timestamp))

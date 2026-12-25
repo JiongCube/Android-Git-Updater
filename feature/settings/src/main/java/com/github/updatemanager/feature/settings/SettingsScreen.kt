@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.github.updatemanager.feature.settings
 
 import android.Manifest
@@ -17,6 +19,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -68,6 +71,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.github.updatemanager.core.download.ShizukuState
 import com.github.updatemanager.core.download.ShizukuSupport
 import com.github.updatemanager.core.model.DownloadStatus
+import com.github.updatemanager.core.model.GlassTier
 import com.github.updatemanager.core.model.LogEntry
 import com.github.updatemanager.core.model.LogLevel
 import com.github.updatemanager.core.model.MirrorHealth
@@ -272,6 +276,7 @@ fun SettingsRoute(
                         state = state,
                         onChooseDir = { dirPicker.launch(null) },
                         onResetDir = { viewModel.setDownloadDir(null) },
+                        onToggleWifiOnly = viewModel::setWifiOnlyDownload,
                     )
                 }
                 item(key = "cache") {
@@ -576,9 +581,9 @@ private fun ThemeSection(state: SettingsUiState, viewModel: SettingsViewModel) {
     GlassCard {
         SectionTitle("主题与液态玻璃", "实时生效 · 高自定义 ThemeConfig")
         Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
+        FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             ThemeConfig.PRESETS.forEach { preset ->
                 ChoiceChip(
@@ -595,29 +600,47 @@ private fun ThemeSection(state: SettingsUiState, viewModel: SettingsViewModel) {
             checked = theme.darkTheme,
             onCheckedChange = { checked -> viewModel.updateTheme { it.copy(darkTheme = checked) } },
         )
+        val glassEnabled = theme.glassTier != GlassTier.NONE
+        SettingSwitchRow(
+            title = "启用液态玻璃（模糊 / AGSL 折射）",
+            subtitle = "关闭后使用纯色卡片，最流畅（默认预设为关闭）；开启时 Android 13+ 使用 AGSL 折射，Android 12 使用实时模糊",
+            checked = glassEnabled,
+            onCheckedChange = { checked ->
+                viewModel.updateTheme { it.copy(glassTier = if (checked) GlassTier.AUTO else GlassTier.NONE) }
+            },
+        )
         val tier = GlassTierResolver.resolve(theme)
         val tierText = when (tier) {
+            ResolvedGlassTier.NONE -> "关闭（纯色卡片，无模糊/折射）"
             ResolvedGlassTier.FULL -> "Full（实时模糊 + AGSL 折射）"
             ResolvedGlassTier.REDUCED -> "Reduced（平台模糊 + 轻高光）"
             ResolvedGlassTier.SCRIM -> "Scrim（半透明纯色 + 高光边框）"
         }
         Text(
-            "当前玻璃档位：$tierText · 已接入 Haze 2.0.1 Glass（Android 13+ AGSL 实时折射/色散）；Android 12 走实时模糊；低版本/省电模式自动回退半透明底板",
+            "当前玻璃档位：$tierText · Haze 2.0.1（Android 13+ AGSL 实时折射/色散，Android 12 实时模糊，低版本/省电自动回退）",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(6.dp))
-        SliderRow("模糊半径", "${theme.blurRadius.toInt()} dp", theme.blurRadius, 0f..40f) { value ->
-            viewModel.updateTheme { it.copy(blurRadius = value) }
-        }
-        SliderRow("玻璃不透明度", "${(theme.opacity * 100).toInt()}%", theme.opacity, 0.35f..0.98f) { value ->
-            viewModel.updateTheme { it.copy(opacity = value) }
+        if (glassEnabled) {
+            SliderRow("模糊半径", "${theme.blurRadius.toInt()} dp", theme.blurRadius, 0f..40f) { value ->
+                viewModel.updateTheme { it.copy(blurRadius = value) }
+            }
+            SliderRow("玻璃不透明度", "${(theme.opacity * 100).toInt()}%", theme.opacity, 0.35f..0.98f) { value ->
+                viewModel.updateTheme { it.copy(opacity = value) }
+            }
+            SliderRow("高光强度", "${(theme.highlightStrength * 100).toInt()}%", theme.highlightStrength, 0f..1f) { value ->
+                viewModel.updateTheme { it.copy(highlightStrength = value) }
+            }
+        } else {
+            Text(
+                "已关闭液态玻璃：卡片为纯色 + 轻描边，不执行背景模糊与折射着色器；滚动更省电、更流畅。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         SliderRow("圆角半径", "${theme.cornerRadius.toInt()} dp", theme.cornerRadius, 6f..34f) { value ->
             viewModel.updateTheme { it.copy(cornerRadius = value) }
-        }
-        SliderRow("高光强度", "${(theme.highlightStrength * 100).toInt()}%", theme.highlightStrength, 0f..1f) { value ->
-            viewModel.updateTheme { it.copy(highlightStrength = value) }
         }
         SliderRow("字号缩放", String.format("%.2fx", theme.fontScale), theme.fontScale, 0.85f..1.3f) { value ->
             viewModel.updateTheme { it.copy(fontScale = value) }
@@ -687,17 +710,53 @@ private fun MirrorSection(state: SettingsUiState, viewModel: SettingsViewModel) 
             }
         }
         Spacer(Modifier.height(8.dp))
+        // 官方直连的延迟 / 优先级状态
+        val officialProbe = state.mirrorProbeResults.lastOrNull { it.kind == kind && it.mirrorId == "official" }
+        val officialHealth = state.mirrorHealth["${kind.name}:official"]
+        val officialFirst = state.mirrorSettings.officialFirstByKind[kind] ?: state.mirrorSettings.preferOfficial
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("官方直连", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    GlassPill(if (officialFirst) "当前优先" else "当前靠后", if (officialFirst) Color(0xFF16A34A) else Color(0xFF6B7280))
+                }
+                val (text, color) = when {
+                    officialProbe != null && officialProbe.success -> "延迟：${officialProbe.latencyMs ?: 0} ms（最近测速）" to Color(0xFF16A34A)
+                    officialProbe != null -> "延迟：测速失败${officialProbe.error?.let { "（$it）" } ?: ""}" to Color(0xFFDC2626)
+                    officialHealth?.lastLatencyMs != null -> "延迟：${officialHealth.lastLatencyMs} ms（最近请求）" to Color(0xFF16A34A)
+                    officialHealth != null && officialHealth.failures > 0 -> "延迟：最近请求失败" to Color(0xFFDC2626)
+                    else -> "延迟：未测速" to MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Text(text, style = MaterialTheme.typography.labelSmall, color = color)
+            }
+        }
+        Spacer(Modifier.height(4.dp))
         val mirrors = state.mirrorSettings.mirrors.filter { it.kind == kind }
         if (mirrors.isEmpty()) {
             Text("该类型暂无镜像，下载失败时仅尝试官方地址。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         } else {
             mirrors.forEach { mirror ->
+                val probe = state.mirrorProbeResults.lastOrNull { it.kind == kind && it.mirrorId == mirror.id }
+                val health = state.mirrorHealth["${kind.name}:${mirror.id}"]
+                val (latencyText, latencyColor) = when {
+                    probe != null && probe.success -> "延迟：${probe.latencyMs ?: 0} ms" to Color(0xFF16A34A)
+                    probe != null -> "延迟：失败${probe.error?.let { "（$it）" } ?: ""}" to Color(0xFFDC2626)
+                    health?.lastLatencyMs != null -> "延迟：${health.lastLatencyMs} ms（最近请求）" to Color(0xFF16A34A)
+                    health != null && health.failures > 0 -> "延迟：最近失败" to Color(0xFFDC2626)
+                    else -> "延迟：未测速" to MaterialTheme.colorScheme.onSurfaceVariant
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(mirror.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(mirror.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                            Text(latencyText, style = MaterialTheme.typography.labelSmall, color = latencyColor)
+                        }
                         Text(mirror.template, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Switch(checked = mirror.enabled, onCheckedChange = { viewModel.toggleMirror(mirror.id) })
@@ -791,7 +850,7 @@ private fun TranslateSection(state: SettingsUiState, viewModel: SettingsViewMode
     GlassCard {
         SectionTitle("多途径翻译", "Azure + Google Cloud + 自定义端点 + 离线引擎（P2 接入）")
         Spacer(Modifier.height(8.dp))
-        Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf(
                 TranslateEngine.AUTO to "自动降级",
                 TranslateEngine.AZURE to "Azure",
@@ -924,9 +983,9 @@ private fun StrategySection(state: SettingsUiState, viewModel: SettingsViewModel
         )
         if (state.backgroundCheckEnabled) {
             Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 listOf(1, 3, 6, 12, 24).forEach { hours ->
                     ChoiceChip(
@@ -937,6 +996,54 @@ private fun StrategySection(state: SettingsUiState, viewModel: SettingsViewModel
                 }
             }
             Spacer(Modifier.height(6.dp))
+            SettingSwitchRow(
+                title = "通知免打扰时段",
+                subtitle = if (state.quietHoursEnabled) {
+                    "当前时段：${state.quietStartHour}:00 – ${state.quietEndHour}:00；此时段后台检查仍会执行，但不发送更新通知"
+                } else {
+                    "开启后可设置夜间免打扰，期间只记录检查结果不弹通知"
+                },
+                checked = state.quietHoursEnabled,
+                onCheckedChange = viewModel::setQuietHoursEnabled,
+            )
+            if (state.quietHoursEnabled) {
+                Spacer(Modifier.height(4.dp))
+                Text("开始时间", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(20, 21, 22, 23, 0, 1).forEach { hour ->
+                        ChoiceChip(
+                            text = "${hour}:00",
+                            selected = state.quietStartHour == hour,
+                            onClick = { viewModel.setQuietStartHour(hour) },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text("结束时间", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(6, 7, 8, 9, 10).forEach { hour ->
+                        ChoiceChip(
+                            text = "${hour}:00",
+                            selected = state.quietEndHour == hour,
+                            onClick = { viewModel.setQuietEndHour(hour) },
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            val lastCheck = state.lastCheckAt
+            Text(
+                text = if (lastCheck > 0L) "上次检查时间：${formatEpochDate(lastCheck)}" else "上次检查时间：尚未检查",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(4.dp))
             GlassButton("立即运行一次后台检查", viewModel::runBackgroundCheckNow, primary = false)
             Spacer(Modifier.height(4.dp))
             Text(
@@ -1118,6 +1225,7 @@ private fun StorageSection(
     state: SettingsUiState,
     onChooseDir: () -> Unit,
     onResetDir: () -> Unit,
+    onToggleWifiOnly: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     GlassCard {
@@ -1138,6 +1246,13 @@ private fun StorageSection(
             "下载完成后会把文件额外复制到你选择的目录（如 Download/GitHubUpdateManager）；下载进度与断点续传仍在应用私有目录进行，不受影响。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        SettingSwitchRow(
+            title = "仅 Wi-Fi 下载",
+            subtitle = "移动数据下点击下载会直接提示失败而不消耗流量；同时最多并发 2 个下载任务，进程被杀后未完成的任务会自动恢复续传",
+            checked = state.wifiOnlyDownload,
+            onCheckedChange = onToggleWifiOnly,
         )
     }
 

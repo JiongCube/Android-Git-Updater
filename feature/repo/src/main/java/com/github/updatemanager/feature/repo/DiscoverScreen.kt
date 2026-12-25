@@ -1,9 +1,12 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.github.updatemanager.feature.repo
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -77,10 +80,9 @@ fun DiscoverRoute(
                     GlassButton("搜索", viewModel::search, enabled = !state.loading)
                 }
                 Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     DiscoverMode.entries.forEach { mode ->
                         val selected = state.mode == mode && state.queryInput.isBlank()
@@ -95,10 +97,9 @@ fun DiscoverRoute(
                     }
                 }
                 Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     DiscoverCategory.entries.forEach { category ->
                         GlassButton(
@@ -204,9 +205,9 @@ private fun DiscoverRepoCard(repo: RepoSummary, onClick: () -> Unit) {
         val topics = repo.topics.take(4)
         if (topics.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 topics.forEach { topic -> GlassPill(topic, MaterialTheme.colorScheme.primary) }
             }

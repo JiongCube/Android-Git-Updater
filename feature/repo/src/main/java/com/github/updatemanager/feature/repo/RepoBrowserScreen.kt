@@ -1,9 +1,12 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.github.updatemanager.feature.repo
 
 import android.widget.Toast
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -83,19 +86,16 @@ fun RepoBrowserRoute(
                     GlassTextButton("刷新", viewModel::refresh)
                 },
             )
-            ScrollableTabRow(
-                selectedTabIndex = state.tab.ordinal,
-                containerColor = Color.Transparent,
-                contentColor = MaterialTheme.colorScheme.primary,
-                edgePadding = 8.dp,
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 RepoTab.entries.forEach { tab ->
-                    Tab(
-                        selected = state.tab == tab,
+                    GlassButton(
+                        text = tab.label,
                         onClick = { viewModel.selectTab(tab) },
-                        text = { Text(tab.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        selectedContentColor = MaterialTheme.colorScheme.primary,
-                        unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        primary = state.tab == tab,
                     )
                 }
             }
@@ -149,9 +149,9 @@ private fun OverviewCard(repo: RepoSummary, onOpenUrl: () -> Unit, onShowRelease
         }
         if (repo.topics.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 repo.topics.take(12).forEach { topic ->
                     GlassPill(topic, MaterialTheme.colorScheme.primary)
@@ -333,10 +333,9 @@ private fun ForksTab(state: RepoBrowserUiState, viewModel: RepoBrowserViewModel,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         listOf("newest" to "最新更新", "stars" to "星标最多", "name" to "名称排序").forEach { (key, label) ->
                             GlassButton(
@@ -470,10 +469,9 @@ private fun IssuesTab(state: RepoBrowserUiState, viewModel: RepoBrowserViewModel
     ) {
         item(key = "issue-controls") {
             GlassCard {
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     listOf("all" to "全部状态", "open" to "Open", "closed" to "已关闭").forEach { (value, label) ->
                         GlassButton(
@@ -484,10 +482,9 @@ private fun IssuesTab(state: RepoBrowserUiState, viewModel: RepoBrowserViewModel
                     }
                 }
                 Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     listOf("all" to "全部类型", "issue" to "仅 Issue", "pr" to "仅 PR").forEach { (value, label) ->
                         GlassButton(
