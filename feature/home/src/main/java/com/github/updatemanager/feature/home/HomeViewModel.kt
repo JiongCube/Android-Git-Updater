@@ -6,7 +6,9 @@ import androidx.lifecycle.viewModelScope
 import com.github.updatemanager.core.apk.ApkInspector
 import com.github.updatemanager.core.apk.ApkScanner
 import com.github.updatemanager.core.apk.ApkSignatures
+import com.github.updatemanager.core.apk.AssetMatcher
 import com.github.updatemanager.core.apk.UpdateResolver
+import com.github.updatemanager.core.apk.VersionExtractor
 import com.github.updatemanager.core.download.DownloadCenter
 import com.github.updatemanager.core.download.DownloadRequest
 import com.github.updatemanager.core.download.startDownloadNotification
@@ -16,8 +18,10 @@ import com.github.updatemanager.core.model.DownloadProgress
 import com.github.updatemanager.core.model.DownloadStatus
 import com.github.updatemanager.core.model.InstalledApp
 import com.github.updatemanager.core.model.MirrorKind
+import com.github.updatemanager.core.model.ReleaseInfo
 import com.github.updatemanager.core.model.RepoRef
 import com.github.updatemanager.core.model.RepoRefParser
+import com.github.updatemanager.core.model.RepoSummary
 import com.github.updatemanager.core.model.SignatureVerdict
 import com.github.updatemanager.core.model.UpdateCandidate
 import com.github.updatemanager.core.model.UpdateStatus
@@ -26,6 +30,7 @@ import com.github.updatemanager.core.storage.AssetRuleRepository
 import com.github.updatemanager.core.storage.SignatureRepository
 import com.github.updatemanager.core.storage.SkippedVersionRepository
 import com.github.updatemanager.core.storage.WatchRepository
+import com.github.updatemanager.core.storage.isTrackOnlyBinding
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -65,6 +70,9 @@ data class HomeUiState(
     val repoInput: String = "",
     val bindIncludePrerelease: Boolean = false,
     val bindError: String? = null,
+    val bindTrackOnly: Boolean = false,
+    val repoSuggestions: List<RepoSummary> = emptyList(),
+    val suggestingRepos: Boolean = false,
     val installPrompt: InstallPrompt? = null,
 ) {
     val pendingCount: Int
@@ -133,7 +141,8 @@ class HomeViewModel(
 
                 for (binding in bindings) {
                     val ref = RepoRefParser.parse(binding.repoFullName) ?: continue
-                    val installedApp = installedByPkg[binding.packageName]
+                    val trackOnly = isTrackOnlyBinding(binding)
+                    val installedApp = if (trackOnly) null else installedByPkg[binding.packageName]
                     if (installedApp != null) {
                         watchRepo.refreshBindingSnapshot(installedApp)
                         if (!installedApp.signerSha256.isNullOrBlank()) {
@@ -144,7 +153,7 @@ class HomeViewModel(
                     val includePrerelease = watched?.includePrerelease ?: false
                     val app = installedApp ?: InstalledApp(
                         packageName = binding.packageName,
-                        label = binding.appLabel.ifBlank { binding.packageName },
+                        label = binding.appLabel.ifBlank { if (trackOnly) ref.name else binding.packageName },
                         versionName = binding.installedVersionName,
                         versionCode = binding.installedVersionCode,
                         signerSha256 = binding.signerSha256,
@@ -152,6 +161,17 @@ class HomeViewModel(
                     try {
                         val releases = github.getReleases(ref, forceRefresh)
                         watchRepo.markChecked(ref.fullName, null)
+                        if (trackOnly) {
+                            candidates += buildTrackOnlyCandidate(
+                                binding = binding,
+                                ref = ref,
+                                app = app,
+                                releases = releases,
+                                includePrerelease = includePrerelease,
+                                rules = rules,
+                            )
+                            continue
+                        }
                         val resolved = UpdateResolver.resolve(app, ref, releases, includePrerelease, rules)
                         val skip = skipped["${app.packageName}@${ref.fullName}"]
                         candidates += when {
@@ -181,6 +201,7 @@ class HomeViewModel(
                             installedVersionCode = app.versionCode,
                             status = UpdateStatus.ERROR,
                             message = msg,
+                            trackOnly = trackOnly,
                         )
                     }
                 }
@@ -207,6 +228,45 @@ class HomeViewModel(
         }
     }
 
+    /** 构造「仅关注仓库」卡片：取最新可展示的 Release，按 Asset 规则挑选可下载附件（仅用于展示/跳转详情）。 */
+    private fun buildTrackOnlyCandidate(
+        binding: AppBinding,
+        ref: RepoRef,
+        app: InstalledApp,
+        releases: List<ReleaseInfo>,
+        includePrerelease: Boolean,
+        rules: List<com.github.updatemanager.core.model.AssetRule>,
+    ): UpdateCandidate {
+        val usable = releases.filter { !it.draft && (includePrerelease || !it.prerelease) }
+        val base = UpdateCandidate(
+            packageName = binding.packageName,
+            appLabel = app.label.ifBlank { ref.name },
+            repoFullName = ref.fullName,
+            installedVersionName = "",
+            installedVersionCode = 0L,
+            includePrerelease = includePrerelease,
+            status = UpdateStatus.TRACK_ONLY,
+            trackOnly = true,
+        )
+        val target = usable.maxByOrNull { it.publishedAt ?: it.createdAt ?: "" }
+            ?: return base.copy(message = "仓库暂无 Release" + if (releases.any { !it.draft }) "（仅有预发布版本，已按设置忽略）" else "")
+        val asset = AssetMatcher.select(target, ref.fullName, null, rules)
+        return base.copy(
+            releaseId = target.id,
+            releaseTag = target.tagName,
+            releaseTitle = target.displayTitle,
+            releasePublishedAt = target.publishedAt ?: target.createdAt,
+            releasePrerelease = target.prerelease,
+            targetVersionName = VersionExtractor.fromRelease(target.tagName, target.name),
+            asset = asset,
+            assetCount = target.assets.size,
+            message = buildString {
+                append("仅关注仓库 · ${target.assets.size} 个发布产物")
+                if (asset != null) append(" · 匹配：${asset.name}") else append(" · 未匹配到 APK 附件")
+            },
+        )
+    }
+
     // region 绑定流程
 
     fun openBindDialog() {
@@ -217,6 +277,9 @@ class HomeViewModel(
                 repoInput = "",
                 bindError = null,
                 bindIncludePrerelease = false,
+                bindTrackOnly = false,
+                repoSuggestions = emptyList(),
+                suggestingRepos = false,
                 availableApps = emptyList(),
             )
         }
@@ -230,30 +293,89 @@ class HomeViewModel(
 
     fun closeBindDialog() = _state.update { it.copy(showBindDialog = false) }
 
-    fun selectAppForBinding(app: InstalledApp) =
-        _state.update { it.copy(selectedApp = app, bindError = null) }
+    fun selectAppForBinding(app: InstalledApp) {
+        _state.update { it.copy(selectedApp = app, bindTrackOnly = false, bindError = null, repoSuggestions = emptyList()) }
+        suggestRepos(app)
+    }
 
-    fun backToAppPicker() = _state.update { it.copy(selectedApp = null, bindError = null) }
+    /** 不绑定本机应用，仅关注一个 GitHub 仓库的 Release。 */
+    fun startTrackOnlyBinding() = _state.update {
+        it.copy(
+            selectedApp = null,
+            bindTrackOnly = true,
+            repoInput = "",
+            bindError = null,
+            bindIncludePrerelease = false,
+            repoSuggestions = emptyList(),
+            suggestingRepos = false,
+        )
+    }
+
+    fun backToAppPicker() = _state.update {
+        it.copy(
+            selectedApp = null,
+            bindTrackOnly = false,
+            bindError = null,
+            repoSuggestions = emptyList(),
+            suggestingRepos = false,
+        )
+    }
 
     fun setRepoInput(value: String) = _state.update { it.copy(repoInput = value, bindError = null) }
 
+    fun applyRepoInput(fullName: String) = _state.update { it.copy(repoInput = fullName, bindError = null) }
+
     fun setBindIncludePrerelease(value: Boolean) = _state.update { it.copy(bindIncludePrerelease = value) }
 
+    /** 按应用名（回退为包名末段）调用 GitHub Search 反查可能的仓库。 */
+    private fun suggestRepos(app: InstalledApp) {
+        val query = app.label.trim().ifBlank { app.packageName.substringAfterLast('.') }
+        if (query.length < 2) {
+            _state.update { it.copy(repoSuggestions = emptyList(), suggestingRepos = false) }
+            return
+        }
+        _state.update { it.copy(suggestingRepos = true, repoSuggestions = emptyList()) }
+        viewModelScope.launch {
+            val results = runCatching { github.searchRepositories(query, 6) }.getOrDefault(emptyList())
+            AppLogger.info("Home", "已装应用反查仓库：${app.label}", "关键词 \"$query\"，命中 ${results.size} 个仓库")
+            _state.update { it.copy(suggestingRepos = false, repoSuggestions = results) }
+        }
+    }
+
     fun confirmBind() {
-        val app = _state.value.selectedApp ?: return
-        val ref = RepoRefParser.parse(_state.value.repoInput)
+        val state = _state.value
+        val ref = RepoRefParser.parse(state.repoInput)
         if (ref == null) {
             _state.update { it.copy(bindError = "地址无法识别，请输入 owner/repo、@owner/repo 或完整 GitHub 链接") }
             return
         }
-        AppLogger.info("Home", "绑定应用到仓库", "${app.packageName} -> ${ref.fullName}, 含预发布=${_state.value.bindIncludePrerelease}")
+        if (state.bindTrackOnly) {
+            AppLogger.info("Home", "仅关注仓库", "${ref.fullName}, 含预发布=${state.bindIncludePrerelease}")
+            viewModelScope.launch {
+                watchRepo.bindTrackOnly(ref, state.bindIncludePrerelease)
+                _state.update {
+                    it.copy(
+                        showBindDialog = false,
+                        bindTrackOnly = false,
+                        repoInput = "",
+                        repoSuggestions = emptyList(),
+                        message = "已关注仓库 ${ref.fullName}（仅关注，不绑定本机应用）",
+                    )
+                }
+                refresh(forceRefresh = true)
+            }
+            return
+        }
+        val app = state.selectedApp ?: return
+        AppLogger.info("Home", "绑定应用到仓库", "${app.packageName} -> ${ref.fullName}, 含预发布=${state.bindIncludePrerelease}")
         viewModelScope.launch {
-            watchRepo.bind(app, ref, _state.value.bindIncludePrerelease)
+            watchRepo.bind(app, ref, state.bindIncludePrerelease)
             _state.update {
                 it.copy(
                     showBindDialog = false,
                     selectedApp = null,
                     repoInput = "",
+                    repoSuggestions = emptyList(),
                     message = "已绑定 ${app.label} → ${ref.fullName}",
                 )
             }
@@ -263,9 +385,14 @@ class HomeViewModel(
 
     fun unbind(candidate: UpdateCandidate) {
         viewModelScope.launch {
-            watchRepo.unbindApp(candidate.packageName)
-            skippedRepo.clear(candidate.packageName)
-            _state.update { it.copy(message = "已解绑 ${candidate.appLabel}") }
+            if (candidate.trackOnly) {
+                watchRepo.unbindTrackOnly(candidate.repoFullName)
+                _state.update { it.copy(message = "已取消关注 ${candidate.repoFullName}") }
+            } else {
+                watchRepo.unbindApp(candidate.packageName)
+                skippedRepo.clear(candidate.packageName)
+                _state.update { it.copy(message = "已解绑 ${candidate.appLabel}") }
+            }
             refresh(forceRefresh = false)
         }
     }
@@ -296,6 +423,7 @@ class HomeViewModel(
 
     /** 跳过当前候选版本：后续新版本发布时仍会提醒；可在卡片上取消跳过。 */
     fun skipCurrentVersion(candidate: UpdateCandidate) {
+        if (candidate.trackOnly) return
         val tag = candidate.releaseTag ?: return
         val waitingStatus = if (candidate.releasePrerelease) UpdateStatus.PRERELEASE_AVAILABLE else UpdateStatus.UPDATE_AVAILABLE
         _state.update { s ->
@@ -342,6 +470,7 @@ class HomeViewModel(
         "home:${candidate.repoFullName}:${candidate.releaseId}:${candidate.asset?.id}"
 
     fun download(candidate: UpdateCandidate) {
+        if (candidate.trackOnly) return
         val asset = candidate.asset ?: return
         val taskId = taskId(candidate)
         val existing = DownloadCenter.manager.tasks.value[taskId]

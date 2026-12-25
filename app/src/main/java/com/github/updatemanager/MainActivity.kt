@@ -19,6 +19,10 @@ import androidx.navigation.navArgument
 import com.github.updatemanager.core.model.ThemeConfig
 import com.github.updatemanager.feature.detail.VersionDetailRoute
 import com.github.updatemanager.feature.detail.VersionDetailViewModel
+import com.github.updatemanager.feature.home.DownloadsHistoryRoute
+import com.github.updatemanager.feature.home.DownloadsHistoryViewModel
+import com.github.updatemanager.feature.home.FavoritesRoute
+import com.github.updatemanager.feature.home.FavoritesViewModel
 import com.github.updatemanager.feature.home.HomeRoute
 import com.github.updatemanager.feature.home.HomeViewModel
 import com.github.updatemanager.feature.repo.RepoBrowserRoute
@@ -72,6 +76,8 @@ private fun AppNavHost(graph: AppGraph) {
                 },
                 onOpenRepo = { repo -> navController.navigate("repo?repo=${Uri.encode(repo)}") },
                 onOpenSettings = { navController.navigate("settings") },
+                onOpenDownloads = { navController.navigate("downloads") },
+                onOpenFavorites = { navController.navigate("favorites") },
             )
         }
 
@@ -98,6 +104,7 @@ private fun AppNavHost(graph: AppGraph) {
                             assetRuleRepo = graph.assetRuleRepo,
                             settingsStore = graph.settingsStore,
                             translationManager = graph.translationManager,
+                            signatureRepo = graph.signatureRepo,
                         )
                     }
                 },
@@ -138,6 +145,37 @@ private fun AppNavHost(graph: AppGraph) {
                 onOpenReleaseDetail = { repoFullName ->
                     navController.navigate("detail?repo=${Uri.encode(repoFullName)}&pkg=")
                 },
+            )
+        }
+
+        composable("downloads") {
+            val viewModel: DownloadsHistoryViewModel = viewModel(
+                factory = viewModelFactory {
+                    initializer {
+                        DownloadsHistoryViewModel(
+                            historyRepo = graph.downloadHistory,
+                            inspector = graph.inspector,
+                            scanner = graph.scanner,
+                            signatureRepo = graph.signatureRepo,
+                        )
+                    }
+                },
+            )
+            DownloadsHistoryRoute(viewModel = viewModel, onBack = { navController.popBackStack() })
+        }
+
+        composable("favorites") {
+            val viewModel: FavoritesViewModel = viewModel(
+                factory = viewModelFactory {
+                    initializer {
+                        FavoritesViewModel(favoriteRepo = graph.favoriteRepo)
+                    }
+                },
+            )
+            FavoritesRoute(
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() },
+                onOpenRepo = { repo -> navController.navigate("repo?repo=${Uri.encode(repo)}") },
             )
         }
 

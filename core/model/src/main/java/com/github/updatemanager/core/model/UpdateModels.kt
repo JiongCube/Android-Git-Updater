@@ -11,6 +11,8 @@ enum class UpdateStatus {
     UNKNOWN,
     ERROR,
     SKIPPED,
+    /** 仅关注仓库：不绑定本机应用，只展示仓库最新 Release。 */
+    TRACK_ONLY,
 }
 
 @Serializable
@@ -35,7 +37,11 @@ data class AppBinding(
     val installedVersionCode: Long = 0L,
     val signerSha256: String? = null,
     val updatedAt: Long = 0L,
-)
+    /** 仅关注仓库（不绑定本机应用）；此时 packageName 为合成值 repo:owner/name。 */
+    val trackOnly: Boolean = false,
+) {
+    val isTrackOnly: Boolean get() = trackOnly || packageName.startsWith("repo:")
+}
 
 @Serializable
 data class UpdateCandidate(
@@ -56,6 +62,7 @@ data class UpdateCandidate(
     val includePrerelease: Boolean = false,
     val status: UpdateStatus = UpdateStatus.UNKNOWN,
     val message: String? = null,
+    val trackOnly: Boolean = false,
 )
 
 @Serializable

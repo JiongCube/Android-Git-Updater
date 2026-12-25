@@ -11,12 +11,15 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
@@ -63,6 +66,11 @@ fun VersionDetailRoute(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val visible = state.releases.filter { !it.draft }
+    // 列表通常按发布时间倒序：每个版本的「上一版本」取紧随其后的那条
+    val previousById = remember(visible) {
+        visible.mapIndexed { index, release -> release.id to visible.getOrNull(index + 1) }.toMap()
+    }
 
     LaunchedEffect(state.message) {
         val message = state.message
@@ -123,7 +131,6 @@ fun VersionDetailRoute(
                         )
                     }
                 }
-                val visible = state.releases.filter { !it.draft }
                 if (!state.loading && visible.isEmpty() && error.isNullOrBlank()) {
                     item(key = "empty") {
                         GlassCard {
@@ -136,11 +143,12 @@ fun VersionDetailRoute(
                 items(visible, key = { it.id }) { release ->
                     ReleaseCard(
                         release = release,
+                        previousRelease = previousById[release.id],
                         state = state,
                         onToggleExpand = { viewModel.toggleExpand(release.id) },
                         onTranslate = { viewModel.translate(release) },
                         taskIdForAsset = { asset -> viewModel.taskIdFor(release, asset) },
-                        onDownloadAsset = { asset -> viewModel.downloadAsset(release, asset) },
+                        onDownloadAsset = { asset -> viewModel.openPrecheck(release, asset) },
                         onPause = { taskId -> viewModel.pauseDownload(taskId) },
                         onResume = { taskId -> viewModel.resumeDownload(taskId) },
                         onCancel = { taskId -> viewModel.cancelDownload(taskId) },
@@ -155,10 +163,128 @@ fun VersionDetailRoute(
     if (prompt != null) {
         AlertDialog(
             onDismissRequest = viewModel::dismissInstallPrompt,
-            title = { Text(if (prompt.needsUninstall) "安装提示（需先卸载）" else "APK 已解析") },
-            text = { Text(prompt.message, style = MaterialTheme.typography.bodyMedium) },
-            confirmButton = { TextButton(onClick = viewModel::confirmInstall) { Text("安装") } },
-            dismissButton = { TextButton(onClick = viewModel::dismissInstallPrompt) { Text("取消") } },
+            title = {
+                Text(
+                    when {
+                        prompt.blocked -> "无法安装"
+                        prompt.needsUninstall -> "安装提示（需先卸载）"
+                        else -> "APK 校验完成"
+                    },
+                )
+            },
+            text = {
+                Text(
+                    prompt.message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = {
+                when {
+                    prompt.blocked -> TextButton(onClick = viewModel::dismissInstallPrompt) { Text("知道了") }
+                    prompt.needsUninstall -> TextButton(onClick = viewModel::uninstallOldVersion) { Text("卸载旧版本") }
+                    else -> TextButton(onClick = viewModel::confirmInstall) { Text("安装") }
+                }
+            },
+            dismissButton = {
+                if (!prompt.blocked) {
+                    TextButton(onClick = viewModel::dismissInstallPrompt) { Text("取消") }
+                }
+            },
+        )
+    }
+
+    val precheck = state.precheck
+    if (precheck != null) {
+        PrecheckDialog(
+            precheck = precheck,
+            onConfirm = viewModel::confirmPrecheck,
+            onDismiss = viewModel::dismissPrecheck,
+        )
+    }
+}
+
+@Composable
+private fun PrecheckDialog(
+    precheck: AssetPrecheck,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val relationText = when (precheck.relation) {
+        PrecheckRelation.NEWER -> "高于本机版本" to Color(0xFF16A34A)
+        PrecheckRelation.SAME -> "与本机版本相同" to Color(0xFFD97706)
+        PrecheckRelation.OLDER -> "低于本机版本" to Color(0xFFDC2626)
+        PrecheckRelation.UNKNOWN -> "无法从标签判断" to Color(0xFF6B7280)
+        PrecheckRelation.NOT_BOUND -> "未绑定本机应用" to Color(0xFF6B7280)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("下载前预检") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GlassPill(if (precheck.isApk) "APK" else "附件", MaterialTheme.colorScheme.primary)
+                    GlassPill(relationText.first, relationText.second)
+                }
+                Spacer(Modifier.height(8.dp))
+                InfoLine("文件", precheck.asset.name)
+                InfoLine("大小", formatBytes(precheck.asset.size))
+                precheck.asset.contentType.takeIf { it.isNotBlank() }?.let { InfoLine("类型", it) }
+                InfoLine("Release", "${precheck.releaseTag} · ${precheck.releaseTitle}")
+                InfoLine(
+                    "目标版本",
+                    precheck.targetVersionName ?: "未知（以 APK 内 versionName / versionCode 为准）",
+                )
+                if (precheck.relation != PrecheckRelation.NOT_BOUND) {
+                    InfoLine(
+                        "本机版本",
+                        if (precheck.installedVersionCode > 0L) {
+                            "${precheck.installedVersionName.ifBlank { "未知" }}（versionCode ${precheck.installedVersionCode}）"
+                        } else {
+                            "未安装或无法读取"
+                        },
+                    )
+                }
+                InfoLine(
+                    "SHA-256 摘要",
+                    precheck.asset.digest?.substringAfter("sha256:")?.takeIf { it.isNotBlank() }
+                        ?: "Release 未提供（完成后仍会校验 APK 签名）",
+                )
+                InfoLine(
+                    "已知签名指纹",
+                    if (precheck.knownSigners.isEmpty()) {
+                        "尚无记录（首次通过后记录）"
+                    } else {
+                        precheck.knownSigners.joinToString("\n") { it.chunked(8).joinToString(":") }
+                    },
+                )
+                InfoLine("下载线路", precheck.mirrorNames.joinToString(" → ").ifBlank { "官方直连" })
+                val warning = precheck.warning
+                if (!warning.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(warning, style = MaterialTheme.typography.bodySmall, color = Color(0xFFD97706))
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("开始下载") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@Composable
+private fun InfoLine(label: String, value: String) {
+    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.Top) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(86.dp),
+        )
+        Text(
+            value,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
         )
     }
 }
@@ -231,6 +357,7 @@ private fun RepoHeader(
 @Composable
 private fun ReleaseCard(
     release: ReleaseInfo,
+    previousRelease: ReleaseInfo?,
     state: VersionDetailUiState,
     onToggleExpand: () -> Unit,
     onTranslate: () -> Unit,
@@ -244,7 +371,11 @@ private fun ReleaseCard(
     val expanded = release.id in state.expandedIds
     val translation: TranslationResult? = state.translations[release.id]
     var showOriginal by remember(release.id) { mutableStateOf(false) }
+    var showDiff by remember(release.id) { mutableStateOf(false) }
     val bodyText = if (translation != null && !showOriginal) translation.text else release.body
+    val previousBody = previousRelease?.body.orEmpty()
+    val canDiff = previousRelease != null && previousBody.isNotBlank() && release.body.isNotBlank()
+    val diff = if (canDiff) remember(release.body, previousBody) { diffMarkdownLines(release.body, previousBody) } else emptyList()
 
     GlassCard {
         Row(verticalAlignment = Alignment.Top) {
@@ -304,6 +435,34 @@ private fun ReleaseCard(
                         enabled = state.translatingId == null,
                     )
                 }
+                if (canDiff) {
+                    val added = diff.count { it.second == DiffKind.ADDED }
+                    val removed = diff.count { it.second == DiffKind.REMOVED }
+                    GlassTextButton("对比上一版 +$added −$removed", { showDiff = true })
+                }
+            }
+            if (canDiff && showDiff) {
+                AlertDialog(
+                    onDismissRequest = { showDiff = false },
+                    title = { Text("相对上一版本（${previousRelease.tagName}）的日志差异") },
+                    text = {
+                        val changed = diff.filter { it.second != DiffKind.SAME }
+                        if (changed.isEmpty()) {
+                            Text("更新日志内容与上一版本相同。", style = MaterialTheme.typography.bodyMedium)
+                        } else {
+                            LazyColumn(modifier = Modifier.heightIn(max = 380.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                items(changed) { (line, kind) ->
+                                    Text(
+                                        text = (if (kind == DiffKind.ADDED) "+ " else "− ") + line,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (kind == DiffKind.ADDED) Color(0xFF16A34A) else Color(0xFFDC2626),
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { showDiff = false }) { Text("关闭") } },
+                )
             }
         }
 
@@ -459,4 +618,19 @@ private fun downloadLine(download: DownloadProgress): String = when (download.st
         )
         if (download.speedBytesPerSec > 0) append(" · ${formatBytes(download.speedBytesPerSec)}/s")
     }
+}
+
+private enum class DiffKind { ADDED, REMOVED, SAME }
+
+/** 行级粗粒度差异：忽略空行，比较去首尾空白后的行集合，保留新版本中的原始顺序。 */
+private fun diffMarkdownLines(current: String, previous: String): List<Pair<String, DiffKind>> {
+    fun lines(text: String) = text.replace("\r\n", "\n").lines().map { it.trim() }.filter { it.isNotEmpty() }
+    val cur = lines(current)
+    val prev = lines(previous)
+    val curSet = cur.toSet()
+    val prevSet = prev.toSet()
+    val result = mutableListOf<Pair<String, DiffKind>>()
+    cur.forEach { line -> result += line to if (line in prevSet) DiffKind.SAME else DiffKind.ADDED }
+    prev.forEach { line -> if (line !in curSet) result += line to DiffKind.REMOVED }
+    return result
 }

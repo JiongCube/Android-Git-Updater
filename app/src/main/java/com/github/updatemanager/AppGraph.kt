@@ -6,7 +6,9 @@ import com.github.updatemanager.core.apk.ApkScanner
 import com.github.updatemanager.core.download.DownloadCenter
 import com.github.updatemanager.core.download.DownloadManager
 import com.github.updatemanager.core.download.InstallHelper
+import com.github.updatemanager.core.model.AppLogger
 import com.github.updatemanager.core.model.BackgroundCheckTrigger
+import com.github.updatemanager.core.model.DownloadRecord
 import com.github.updatemanager.core.model.MirrorSettings
 import com.github.updatemanager.core.model.TranslateEngine
 import com.github.updatemanager.core.network.GithubRepository
@@ -38,6 +40,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import com.github.updatemanager.work.UpdateCheckScheduler
 import okhttp3.OkHttpClient
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
@@ -101,6 +104,32 @@ class AppGraph(context: Context) {
 
     init {
         DownloadCenter.init(downloadManager, installHelper)
+        // 下载完成即归档到下载历史（记录 APK 实际版本、签名结果与文件路径），供「历史与回滚」使用
+        downloadManager.onCompleted = { request, file ->
+            appScope.launch {
+                runCatching {
+                    val info = if (request.assetName.endsWith(".apk", ignoreCase = true)) inspector.inspect(file) else null
+                    downloadHistory.record(
+                        DownloadRecord(
+                            packageName = request.packageName,
+                            repoFullName = request.repoFullName,
+                            versionName = info?.versionName.orEmpty(),
+                            versionCode = info?.versionCode ?: 0L,
+                            assetName = request.assetName,
+                            filePath = file.absolutePath,
+                            sizeBytes = file.length(),
+                            sha256 = request.expectedSha256,
+                            completedAt = System.currentTimeMillis(),
+                        ),
+                    )
+                    AppLogger.info(
+                        "Download",
+                        "已记录下载历史：${request.assetName}",
+                        "repo=${request.repoFullName}, 版本=${info?.versionName ?: "-"}（${info?.versionCode ?: "-"}）",
+                    )
+                }.onFailure { AppLogger.warn("Download", "记录下载历史失败", it.message) }
+            }
+        }
         // 设置中的镜像配置变化时同步到路由层
         appScope.launch {
             settingsStore.mirrorSettings.collectLatest { mirrorRouter.updateSettings(it) }

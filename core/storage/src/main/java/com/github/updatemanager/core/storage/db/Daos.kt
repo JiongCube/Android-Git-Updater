@@ -143,6 +143,9 @@ interface DownloadDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(entity: DownloadRecordEntity): Long
 
+    @Query("DELETE FROM download_history WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
     @Query("SELECT COUNT(*) FROM download_history")
     suspend fun count(): Int
 
