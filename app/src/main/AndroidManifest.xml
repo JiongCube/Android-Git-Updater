@@ -7,8 +7,10 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- 读取已安装应用列表：扫描本机应用及其版本/签名，用于绑定仓库并检查更新（安装时授予，无运行时弹窗） -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
-    <!-- 不申请 QUERY_ALL_PACKAGES：仅通过 launcher intent 可见性列出可启动应用与 GitHub 链接 -->
+    <!-- 仍保留 launcher intent 可见性，配合 QUERY_ALL_PACKAGES 列出全部已安装应用与 GitHub 链接 -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />

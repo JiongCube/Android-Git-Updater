@@ -1,20 +1,32 @@
 package com.github.updatemanager.feature.settings
 
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.github.updatemanager.core.apk.ApkInspector
+import com.github.updatemanager.core.apk.ApkSignatures
+import com.github.updatemanager.core.apk.AssetMatcher
 import com.github.updatemanager.core.apk.VersionComparator
 import com.github.updatemanager.core.apk.VersionExtractor
 import com.github.updatemanager.core.download.CachedDownloadFile
+import com.github.updatemanager.core.download.DownloadCenter
 import com.github.updatemanager.core.download.DownloadManager
+import com.github.updatemanager.core.download.DownloadRequest
+import com.github.updatemanager.core.download.startDownloadNotification
 import com.github.updatemanager.core.model.AppLogger
 import com.github.updatemanager.core.model.BackgroundCheckTrigger
 import com.github.updatemanager.core.model.AssetRule
+import com.github.updatemanager.core.model.DownloadProgress
+import com.github.updatemanager.core.model.DownloadStatus
 import com.github.updatemanager.core.model.LogEntry
 import com.github.updatemanager.core.model.MirrorConfig
 import com.github.updatemanager.core.model.MirrorHealth
 import com.github.updatemanager.core.model.MirrorKind
 import com.github.updatemanager.core.model.MirrorProbeResult
 import com.github.updatemanager.core.model.MirrorSettings
+import com.github.updatemanager.core.model.ReleaseAsset
 import com.github.updatemanager.core.model.RepoRef
 import com.github.updatemanager.core.model.ThemeConfig
 import com.github.updatemanager.core.model.TranslatorConfig
@@ -35,8 +47,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 data class SettingsUiState(
     val theme: ThemeConfig = ThemeConfig.default(),
@@ -78,6 +96,11 @@ data class SettingsUiState(
     val selfUpdateChecking: Boolean = false,
     val selfUpdateResult: String? = null,
     val selfUpdateHasNew: Boolean = false,
+    val selfUpdateAsset: ReleaseAsset? = null,
+    val selfDownloadTaskId: String? = null,
+    val selfDownload: DownloadProgress? = null,
+    val selfApkPath: String? = null,
+    val selfApkVersion: String = "",
 )
 
 private data class SettingsCore(
@@ -97,6 +120,9 @@ class SettingsViewModel(
     private val logStore: LogStore,
     private val offlinePluginClient: OfflinePluginClient,
     private val github: GithubRepository,
+    private val appContext: Context,
+    private val inspector: ApkInspector,
+    private val signatureRepo: com.github.updatemanager.core.storage.SignatureRepository,
     private val appVersionName: String = "",
 ) : ViewModel() {
 
@@ -107,6 +133,8 @@ class SettingsViewModel(
     private val translationCache = TranslationCacheRepository(db)
     private val assetRuleRepo = AssetRuleRepository(db)
     private val speedTester = MirrorSpeedTester.create()
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val processedSelfTasks = ConcurrentHashMap.newKeySet<String>()
 
     init {
         viewModelScope.launch {
@@ -156,6 +184,20 @@ class SettingsViewModel(
         viewModelScope.launch {
             assetRuleRepo.observeRules().collect { rules ->
                 _state.update { it.copy(rules = rules) }
+            }
+        }
+        // 自身更新下载任务进度与完成校验
+        viewModelScope.launch {
+            downloadManager.tasks.collect { tasks ->
+                val taskId = _state.value.selfDownloadTaskId
+                _state.update { it.copy(selfDownload = taskId?.let { tasks[it] }) }
+                if (taskId == null) return@collect
+                val task = tasks[taskId] ?: return@collect
+                if (task.status == DownloadStatus.COMPLETED && !task.filePath.isNullOrBlank()) {
+                    if (processedSelfTasks.add(taskId)) handleSelfDownloaded(task)
+                } else if (task.status == DownloadStatus.FAILED) {
+                    processedSelfTasks.remove(taskId)
+                }
             }
         }
         refreshSecrets()
@@ -391,6 +433,33 @@ class SettingsViewModel(
         }
     }
 
+    /** 导出镜像配置 JSON（用于分享给其他设备或备份）。 */
+    fun exportMirrorsJson(): String = json.encodeToString(_state.value.mirrorSettings)
+
+    /** 从剪贴板/文本导入镜像配置并立即生效；自动过滤非法模板。 */
+    fun importMirrorsJson(text: String) {
+        if (text.isBlank()) {
+            _state.update { it.copy(message = "镜像配置为空") }
+            return
+        }
+        val parsed = runCatching { json.decodeFromString<MirrorSettings>(text) }.getOrNull()
+        if (parsed == null) {
+            _state.update { it.copy(message = "导入失败：无法识别镜像配置 JSON") }
+            return
+        }
+        val valid = parsed.mirrors.filter {
+            it.template.startsWith("http://") || it.template.startsWith("https://")
+        }
+        if (parsed.mirrors.isNotEmpty() && valid.isEmpty()) {
+            _state.update { it.copy(message = "导入失败：没有合法的镜像模板（需以 http(s):// 开头）") }
+            return
+        }
+        val merged = parsed.copy(mirrors = valid)
+        saveMirrors(merged)
+        AppLogger.info("Mirror", "导入镜像配置", "共 ${valid.size} 个镜像（跳过非法 ${parsed.mirrors.size - valid.size} 个）")
+        _state.update { it.copy(message = "已导入 ${valid.size} 个镜像配置") }
+    }
+
     fun resetMirrorHealth() {
         mirrorRouter.resetHealth()
         _state.update { it.copy(message = "镜像健康度已重置") }
@@ -516,7 +585,16 @@ class SettingsViewModel(
     fun checkSelfUpdate() {
         if (_state.value.selfUpdateChecking) return
         viewModelScope.launch {
-            _state.update { it.copy(selfUpdateChecking = true, selfUpdateResult = null, selfUpdateHasNew = false) }
+            _state.update {
+                it.copy(
+                    selfUpdateChecking = true,
+                    selfUpdateResult = null,
+                    selfUpdateHasNew = false,
+                    selfUpdateAsset = null,
+                    selfApkPath = null,
+                    selfApkVersion = "",
+                )
+            }
             try {
                 val ref = RepoRef(SELF_OWNER, SELF_REPO)
                 val releases = github.getReleases(ref, forceRefresh = true)
@@ -527,19 +605,24 @@ class SettingsViewModel(
                     return@launch
                 }
                 val targetVersion = VersionExtractor.fromRelease(target.tagName, target.name)
-                val newer = targetVersion != null && appVersionName.isNotBlank() &&
-                    VersionComparator.compareVersions(targetVersion, appVersionName) > 0
-                val message = if (newer) {
-                    "发现新版本 ${targetVersion ?: target.tagName}（当前 $appVersionName）：${target.displayTitle}"
-                } else {
-                    "已是最新版本 $appVersionName（仓库最新 ${targetVersion ?: target.tagName}）"
+                val newer = isNewerVersion(target.tagName, target.name, appVersionName)
+                val asset = if (newer) AssetMatcher.select(target, ref.fullName, appContext.packageName, emptyList()) else null
+                val message = when {
+                    newer && asset == null -> "发现新版本 ${targetVersion ?: target.tagName}（当前 $appVersionName），但该 Release 没有匹配到可安装的 APK 附件，可打开版本详情手动选择。"
+                    newer -> "发现新版本 ${targetVersion ?: target.tagName}（当前 $appVersionName）：${target.displayTitle}"
+                    else -> "已是最新版本 $appVersionName（仓库最新 ${targetVersion ?: target.tagName}）"
                 }
-                AppLogger.info("Update", "自身更新检查完成", "newer=$newer，$message")
+                AppLogger.info(
+                    "Update",
+                    "自身更新检查完成",
+                    "newer=$newer, asset=${asset?.name ?: "-"}，$message",
+                )
                 _state.update {
                     it.copy(
                         selfUpdateChecking = false,
                         selfUpdateResult = message,
                         selfUpdateHasNew = newer,
+                        selfUpdateAsset = asset,
                     )
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -549,6 +632,108 @@ class SettingsViewModel(
                 _state.update { it.copy(selfUpdateChecking = false, selfUpdateResult = "检查失败：${e.message ?: "网络异常"}") }
             }
         }
+    }
+
+    /** 下载自身新版本 APK（走镜像路由与 SHA-256 校验），完成后解析签名并等待用户确认安装。 */
+    fun downloadSelfUpdate() {
+        val current = _state.value
+        val asset = current.selfUpdateAsset ?: run {
+            _state.update { it.copy(message = "没有可下载的新版本 APK，请先检查更新或到版本详情手动选择") }
+            return
+        }
+        val taskId = "self:${appContext.packageName}:${asset.id}"
+        val existing = downloadManager.tasks.value[taskId]
+        if (existing != null && existing.status == DownloadStatus.PAUSED) {
+            if (downloadManager.resume(taskId)) startDownloadNotification(appContext, taskId)
+            return
+        }
+        if (existing != null && existing.status == DownloadStatus.COMPLETED && _state.value.selfApkPath == null) {
+            // 上次下载完成但校验未通过：清掉旧任务后重新下载
+            downloadManager.cancel(taskId)
+            processedSelfTasks.remove(taskId)
+        }
+        if (existing != null && existing.status != DownloadStatus.FAILED && existing.status != DownloadStatus.COMPLETED) {
+            _state.update { it.copy(selfDownloadTaskId = taskId) }
+            return
+        }
+        val urls = github.mirrorRouter.endpoints(MirrorKind.ASSET, asset.downloadUrl).map { it.url }
+        val request = DownloadRequest(
+            taskId = taskId,
+            packageName = appContext.packageName,
+            repoFullName = SELF_REPO_FULL_NAME,
+            assetName = asset.name,
+            urls = urls,
+            expectedSha256 = asset.digest,
+        )
+        if (downloadManager.enqueue(request)) {
+            processedSelfTasks.remove(taskId)
+            _state.update { it.copy(selfDownloadTaskId = taskId, selfApkPath = null, selfApkVersion = "") }
+            AppLogger.info("Update", "开始下载自身新版本", "${asset.name}（${asset.size}B），候选线路 ${urls.size} 个")
+            startDownloadNotification(appContext, taskId)
+        }
+    }
+
+    fun cancelSelfDownload() {
+        val taskId = _state.value.selfDownloadTaskId ?: return
+        downloadManager.cancel(taskId)
+        _state.update { it.copy(selfDownloadTaskId = null, selfDownload = null) }
+    }
+
+    private fun handleSelfDownloaded(task: DownloadProgress) {
+        val path = task.filePath ?: return
+        viewModelScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                val file = File(path)
+                val summary = inspector.inspect(file)
+                if (summary == null) return@withContext Triple<Boolean, String, String>(false, "", "新版本 APK 解析失败，文件可能损坏，请重试")
+                val packageOk = summary.packageName == appContext.packageName
+                val installedSigner = runCatching {
+                    val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        PackageManager.GET_SIGNING_CERTIFICATES
+                    } else {
+                        @Suppress("DEPRECATION")
+                        PackageManager.GET_SIGNATURES
+                    }
+                    ApkSignatures.sha256(appContext.packageManager.getPackageInfo(appContext.packageName, flags))
+                }.getOrNull()
+                val signerOk = installedSigner.isNullOrBlank() || summary.signerSha256.equals(installedSigner, ignoreCase = true)
+                val verdict = runCatching {
+                    signatureRepo.verify(appContext.packageName, summary.signerSha256, "self-ota")
+                }.getOrNull()
+                AppLogger.info(
+                    "Update",
+                    "自身更新 APK 校验",
+                    "pkg=${summary.packageName} ${summary.versionName}(${summary.versionCode}), packageOk=$packageOk, signerOk=$signerOk, verdict=$verdict",
+                )
+                when {
+                    !packageOk -> Triple(false, summary.versionName, "APK 包名（${summary.packageName}）与本应用不一致，已阻止安装")
+                    !signerOk -> Triple(false, summary.versionName, "APK 签名与本机当前版本不一致，已阻止安装")
+                    else -> Triple(true, summary.versionName, "新版本 ${summary.versionName}（versionCode ${summary.versionCode}）下载完成并通过签名校验，可点击安装")
+                }
+            }
+            val (ok, version, message) = outcome
+            _state.update {
+                it.copy(
+                    selfApkPath = if (ok) path else null,
+                    selfApkVersion = version,
+                    message = message,
+                )
+            }
+        }
+    }
+
+    /** 调起系统安装器安装已校验的新版本 APK。 */
+    fun installSelfUpdate() {
+        val path = _state.value.selfApkPath ?: return
+        val helper = DownloadCenter.installHelper
+        if (!helper.canInstallPackages()) {
+            helper.openInstallPermissionSettings()
+            _state.update { it.copy(message = "请先允许本应用「安装未知应用」，返回后再点击安装新版本") }
+            return
+        }
+        val launched = helper.install(File(path))
+        AppLogger.info("Update", "调起系统安装器安装自身新版本", "path=$path, launched=$launched")
+        _state.update { it.copy(message = if (launched) "已调起系统安装器" else "无法调起系统安装器") }
     }
 
     // region 缓存管理与日志
@@ -671,6 +856,19 @@ class SettingsViewModel(
     // endregion
 
     fun dismissMessage() = _state.update { it.copy(message = null) }
+
+    /** 自身版本比较：先比基础版本号，基础相同再按完整 tag（含 -pN 后缀）判断，避免同版本误报。 */
+    private fun isNewerVersion(targetTag: String, targetName: String, currentVersion: String): Boolean {
+        if (currentVersion.isBlank()) return false
+        val normalizedTag = targetTag.trim().removePrefix("v").removePrefix("V")
+        if (normalizedTag.equals(currentVersion, ignoreCase = true)) return false
+        val targetVersion = VersionExtractor.fromRelease(targetTag, targetName) ?: return false
+        val currentBase = VersionExtractor.fromText(currentVersion) ?: currentVersion
+        val baseCompare = VersionComparator.compareVersions(targetVersion, currentBase)
+        if (baseCompare != 0) return baseCompare > 0
+        val hasSuffix = normalizedTag.length > targetVersion.length
+        return hasSuffix && VersionComparator.compareVersions(normalizedTag, currentVersion) > 0
+    }
 
     companion object {
         const val SELF_OWNER = "JiongCube"
