@@ -1,5 +1,6 @@
 package com.github.updatemanager.ui.theme
 
+import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,7 +39,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.github.updatemanager.core.model.ThemeConfig
-import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.ExperimentalHazeApi
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.blur.hazeBlur
+import dev.chrisbanes.haze.glass.hazeGlass
 
 /**
  * 液态玻璃卡片（增强版）：
@@ -101,12 +106,15 @@ fun GlassCard(
     var base = modifier
         .shadow(elevation = elevation, shape = shape, clip = false)
         .clip(shape)
-    base = if (activeHaze != null) {
-        base.hazeEffect(state = activeHaze, style = glassHazeStyle(config, tier))
-    } else {
-        val alpha = config.opacity.coerceIn(0.34f, 0.98f)
-        val surface = if (config.darkTheme) Color(0xFF141D31).copy(alpha = alpha) else Color.White.copy(alpha = alpha)
-        base.background(surface, shape)
+    base = when {
+        activeHaze != null && tier == ResolvedGlassTier.FULL && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+            base.glassMaterial(activeHaze, config, cornerRadius, tier)
+        activeHaze != null -> base.hazeBlur(input = HazeInput.Sources(activeHaze), style = blurStyleFor(config, tier))
+        else -> {
+            val alpha = config.opacity.coerceIn(0.34f, 0.98f)
+            val surface = if (config.darkTheme) Color(0xFF141D31).copy(alpha = alpha) else Color.White.copy(alpha = alpha)
+            base.background(surface, shape)
+        }
     }
     base = base
         .background(sheen, shape)
@@ -212,12 +220,15 @@ fun GlassTopBar(
         radius = 340f,
     )
     var capsule = Modifier.fillMaxWidth().clip(shape)
-    capsule = if (activeHaze != null) {
-        capsule.hazeEffect(state = activeHaze, style = glassHazeStyle(config, tier))
-    } else {
-        val alpha = config.opacity.coerceIn(0.34f, 0.98f)
-        val surface = if (config.darkTheme) Color(0xFF141D31).copy(alpha = alpha) else Color.White.copy(alpha = alpha)
-        capsule.background(surface, shape)
+    capsule = when {
+        activeHaze != null && tier == ResolvedGlassTier.FULL && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+            capsule.glassMaterial(activeHaze, config, 30.dp, tier)
+        activeHaze != null -> capsule.hazeBlur(input = HazeInput.Sources(activeHaze), style = blurStyleFor(config, tier))
+        else -> {
+            val alpha = config.opacity.coerceIn(0.34f, 0.98f)
+            val surface = if (config.darkTheme) Color(0xFF141D31).copy(alpha = alpha) else Color.White.copy(alpha = alpha)
+            capsule.background(surface, shape)
+        }
     }
     capsule = capsule
         .background(sheen, shape)
@@ -325,3 +336,15 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) {
         fontWeight = FontWeight.Medium,
     )
 }
+
+/** Haze 2 Glass 材质（AGSL 实时折射 + 色散 + 模糊），仅在 Android 13+ 使用。 */
+@OptIn(ExperimentalHazeApi::class)
+private fun Modifier.glassMaterial(
+    state: HazeState,
+    config: ThemeConfig,
+    cornerRadius: Dp,
+    tier: ResolvedGlassTier,
+): Modifier = this.hazeGlass(
+    input = HazeInput.Sources(state),
+    style = glassStyleFor(config, cornerRadius, tier),
+)

@@ -3,8 +3,9 @@
 面向国内网络环境的 Android 端 GitHub 更新管理器：扫描本机已安装 APP 与版本，绑定 GitHub 仓库，校验 Release 更新，多镜像下载稳定版 / 预发布版 / 旧版，直接调起系统安装器；附带 GitHub 仓库浏览、多途径翻译、本地收藏与记录。
 
 - 规格基线：`GitHub更新管理器-开发方案.md`（2026-12-24 汇总定稿）
-- 当前版本：`0.9.0-p8`（主应用）+ `1.0.0`（可选离线翻译插件 APK）（`minSdk 26` / `targetSdk 36`，Kotlin 2.1.20 + Compose 1.8.2 / BOM 2025.05.01）
-- 玻璃渲染：Haze `1.6.10`（实时背景模糊 + 噪点材质 + 高光 tint）
+- 工具链：Gradle `9.3.1` / AGP `9.1.0`（内置 Kotlin）/ Kotlin `2.4.20` / KSP `2.3.16` / Compose BOM `2026.09.00` / compileSdk `37`（需 Android SDK Platform 37.0 + Build-Tools 37.0.0）
+- 当前版本：`0.10.0-p9`（主应用，versionCode 11）+ `1.0.0`（可选离线翻译插件 APK）（`minSdk 26` / `targetSdk 36`，Kotlin 2.1.20 + Compose 1.8.2 / BOM 2025.05.01）
+- 玻璃渲染：Haze `2.0.1`（`haze-glass` / `haze-blur`；Android 13+ 使用 AGSL RuntimeShader 实时折射、色散与 Glass 材质，Android 12 使用实时模糊）
 - Markdown：Markwon `4.6.2`（core / ext-tables / ext-tasklist / ext-strikethrough）
 - 包名：`com.github.updatemanager`
 
@@ -16,8 +17,44 @@ export ANDROID_HOME=/opt/android-sdk   # 或修改 local.properties 的 sdk.dir
 ./gradlew :core:model:test :core:apk:testDebugUnitTest
 ```
 
-产物：`app/build/outputs/apk/debug/app-debug.apk`，以及便于分发的 `dist/github-update-manager-0.9.0-p8-debug.apk`。
+产物：`app/build/outputs/apk/debug/app-debug.apk`，以及便于分发的 `dist/github-update-manager-0.10.0-p9-debug.apk`。
 可选离线翻译插件（独立模块 `plugin:offline-translate`）：`./gradlew :plugin:offline-translate:assembleDebug` → `dist/github-update-manager-offline-translate-plugin-1.0.0-debug.apk`。
+
+## 0.10.0-p9 新增
+
+### 修复：版本时间线「Row too big to fit into CursorWindow」
+- 原因：Release 缓存将整仓 Releases（含全部更新日志）序列化为单行 `releasesJson` 写入 SQLite；大仓库的 JSON 超过 CursorWindow 单行上限（约 2MB）后读取直接抛异常，导致版本时间线显示「无法加载 Release」且版本数为 0。
+- 修复：缓存改为 `release_cache_meta`（ETag / 拉取时间）+ `release_cache_entries`（每个 Release 一行）两张表，数据库 v4→v5 迁移时丢弃旧缓存表并重建；单条缓存超过 30 万字符时截断更新日志（保留开头并注明），并在读取/写入缓存外层统一加异常兜底（失败自动忽略缓存并回退网络），写入失败不再影响本次展示。
+- 拉取 Release 的网络请求与缓存读写互不阻塞，旧缓存异常不会再冒泡到界面。
+
+### Shizuku 静默安装（实验性）
+- 新增依赖 `dev.rikka.shizuku:api/provider 13.1.5`，清单注册 `ShizukuProvider` 与管理器包可见性查询。
+- 设置 →「Shizuku 静默安装」：显示 Shizuku 状态（未安装 / 未授权 / 已就绪），支持「请求授权」与启用开关（持久化到 DataStore）。
+- 安装流程：开启且 Shizuku 已授权时优先执行 `pm install-create -r -d -S <size>` → 通过 Shizuku 远程进程 stdin 流式写入 `pm install-write` → `pm install-commit`（允许同签名降级）；任一步失败自动放弃会话并回退系统安装器；原有包名/签名/versionCode 校验逻辑完全保留。
+
+### AGSL 真实液态玻璃（Haze 2.0.1 + 工具链升级）
+- 工具链升级：Gradle 9.3.1、AGP 9.1.0（AGP 9 内置 Kotlin，移除独立的 kotlin-android 插件）、Kotlin 2.4.20、KSP 2.3.16、Compose BOM 2026.09.00、Room 2.8.5、compileSdk 37 / targetSdk 36（minSdk 26 不变）；各模块迁移到 `compilerOptions` DSL。
+- 接入 Haze 2 的 `haze-glass` 与 `haze-blur`：
+  - **Android 13+（FULL 档）**：卡片与胶囊顶栏使用 `Modifier.hazeGlass`，由 AGSL RuntimeShader 实现真实边缘折射（refractionStrength / 折射位移 / 折叠强度 / 细节强度）、色散（chromatic aberration，红蓝分离）、镜面高光、环境光响应与边缘阴影，形状与组件圆角完全一致；
+  - **Android 12 / REDUCED 档**：使用 `Modifier.hazeBlur` 实时背景模糊 + 三层颜色 tint（表面色 / 强调色 / 高光）+ 噪声颗粒 + 模糊不可用回退；
+  - **低版本 / 省电 / SCRIM 档**：保持半透明底板 + sheen + 镜面高光 + 渐变描边。
+- 设置中的模糊、不透明度、折射、色散、高光、圆角滑块实时驱动 Glass/Blur 参数（opacity → 合成 tint；refraction → 折射强度/位移；dispersion → 色散强度；highlightStrength → 镜面高光）。
+
+### 已装应用版本变更历史
+- 新增 Room 表 `app_version_history`（同一 v5 迁移创建）：检查更新或后台定时检查时，若发现本机已绑定应用的 versionName/versionCode 与上次记录不同（通过系统、其他商店或手动安装升级/降级），自动记录「旧版本 → 新版本、包名、应用名、来源仓库、时间、来源（检查更新 / 后台检查）」。
+- 首页新增「应用变更」入口（设置页也有「已装应用版本变更」卡片），列表显示升级/降级徽章、版本号变化与时间，支持清空历史。
+
+### 单独检测某一仓库
+- 首页新增「单独检测仓库」：输入任意 `owner/repo` 或 GitHub 链接即可拉取仓库信息并强制刷新 Releases，展示 Star / Fork / 版本数、最新版本（标签、标题、时间、预发布标记）、匹配到的 APK 附件；不写入关注列表、不需要绑定本机应用。
+- 如果该仓库已绑定应用，额外显示本机版本与最新版本的对比结论（可更新 / 已是最新 / 无附件）；结果弹窗支持「查看版本」「仅关注」「关闭」。
+
+### 发现页扩展：更多榜单 + 分类
+- 榜单由 3 个扩展到 6 个：热门 Android、近期更新、新星崛起、最新收录（7 天内新建）、Kotlin 应用（`language:kotlin`）、F-Droid（`fdroid`）。
+- 新增 8 个分类筛选（全部 / 工具 / 游戏 / 影音 / 阅读 / 开发 / 下载·网络 / 启动器·系统），榜单与自定义搜索均可叠加分类关键词。
+
+### Issues / Forks 搜索与筛选
+- Issues 页签：新增服务端状态筛选（全部 / Open / 已关闭，重新请求 GitHub API）、类型筛选（全部 / 仅 Issue / 仅 PR）与本地关键词筛选（标题 / 编号 / 作者），显示已加载与当前筛选数量，支持分页加载更多。
+- Forks 页签：新增本地关键词筛选（仓库名 / 描述）与排序（最新更新 / 星标最多 / 名称排序），显示总数与筛选后数量，保留分页加载。
 
 ## 0.9.0-p8 新增
 
