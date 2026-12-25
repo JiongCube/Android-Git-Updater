@@ -602,7 +602,7 @@ private fun ThemeSection(state: SettingsUiState, viewModel: SettingsViewModel) {
             ResolvedGlassTier.SCRIM -> "Scrim（半透明纯色 + 高光边框）"
         }
         Text(
-            "当前玻璃档位：$tierText · 已接入 Haze 1.6.10 实时背景模糊（API 31+），低版本/省电模式自动回退半透明底板",
+            "当前玻璃档位：$tierText · 已接入 Haze 2.0.1 Glass（Android 13+ AGSL 实时折射/色散）；Android 12 走实时模糊；低版本/省电模式自动回退半透明底板",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

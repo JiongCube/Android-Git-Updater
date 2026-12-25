@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -21,12 +22,16 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.github.updatemanager.core.model.GlassTier
 import com.github.updatemanager.core.model.ThemeConfig
+import dev.chrisbanes.haze.ExperimentalHazeApi
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeStyle
-import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.HazeColorEffect
+import dev.chrisbanes.haze.glass.ChromaticAberrationMode
+import dev.chrisbanes.haze.glass.GlassStyle
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 
@@ -68,15 +73,77 @@ object AppThemeTokens {
         @Composable get() = LocalThemeConfig.current
 }
 
+/** 将多个半透明颜色按 src-over 规则合成一个 tint 颜色（GlassStyle.tint 只接受单个颜色）。 */
+private fun composeTint(base: Color, overlay: Color): Color {
+    val oa = overlay.alpha
+    val ba = base.alpha
+    val outA = oa + ba * (1f - oa)
+    if (outA <= 0.0001f) return Color.Transparent
+    val r = (overlay.red * oa + base.red * ba * (1f - oa)) / outA
+    val g = (overlay.green * oa + base.green * ba * (1f - oa)) / outA
+    val b = (overlay.blue * oa + base.blue * ba * (1f - oa)) / outA
+    return Color(r, g, b, outA)
+}
+
 /**
- * 根据 ThemeConfig 生成 Haze 材质样式（液态玻璃质感增强版）：
- * - opacity 控制玻璃底色 tint 强度（可读性下限约 30%，预设 42%–56% 更通透）；
- * - accentColor 注入一层低透明度强调色 tint，让玻璃带环境色而非死白；
- * - blurRadius 控制实时模糊半径（REDUCED 封顶 16dp，SCRIM 为 0）；
- * - highlightStrength → 白色高光 tint 强度，dispersion → 噪声颗粒；
- * - fallbackTint 用于 API < 31 或关闭模糊时的半透明回退。
+ * Haze 2 Glass 材质样式（Android 13+ / AGSL RuntimeShader 实时折射）：
+ * - refraction → 边缘折射强度、折射高度比例、折射位移距离与折叠强度（真实折射，而非仅模糊）；
+ * - dispersion → 色散（红/蓝分离）强度，Simple 三采样模式；
+ * - blurRadius → 采样模糊半径，depth 控制清晰/模糊混合比例；
+ * - opacity / accentColor / highlightStrength → 合成后的单层 tint、镜面高光强度与环境光响应；
+ * - shape → 与组件圆角一致，折射、高光、边缘阴影沿同一轮廓计算。
  */
-fun glassHazeStyle(config: ThemeConfig, tier: ResolvedGlassTier = GlassTierResolver.resolve(config)): HazeStyle {
+@OptIn(ExperimentalHazeApi::class)
+fun glassStyleFor(
+    config: ThemeConfig,
+    cornerRadius: Dp,
+    tier: ResolvedGlassTier = ResolvedGlassTier.FULL,
+): GlassStyle {
+    val dark = config.darkTheme
+    val surfaceBase = if (dark) Color(0xFF101A2E) else Color(0xFFF6FAFF)
+    val tintAlpha = config.opacity.coerceIn(0.20f, 0.92f)
+    val accentAlpha = (0.03f + 0.10f * config.refraction).coerceIn(0f, 0.14f)
+    val sheenAlpha = (0.04f + 0.12f * config.highlightStrength).coerceIn(0f, 0.18f)
+    var tintColor = surfaceBase.copy(alpha = tintAlpha)
+    tintColor = composeTint(tintColor, Color(config.accentColor).copy(alpha = accentAlpha))
+    tintColor = composeTint(tintColor, Color.White.copy(alpha = sheenAlpha))
+    val refraction = (0.28f + 0.68f * config.refraction).coerceIn(0f, 1f)
+    val dispersion = (config.dispersion * 0.95f).coerceIn(0f, 1f)
+    val blur = config.blurRadius.coerceIn(8f, 42f)
+    val displacement = (10f + 26f * config.refraction).dp
+    val depth = (0.35f + 0.60f * ((blur - 8f) / 34f)).coerceIn(0f, 1f)
+    return GlassStyle {
+        shape(RoundedCornerShape(cornerRadius))
+        backgroundColor(surfaceBase.copy(alpha = 0.16f))
+        tint(tintColor)
+        optics(
+            refractionStrength = refraction,
+            refractionHeightFraction = (0.26f + 0.16f * config.refraction).coerceIn(0f, 1f),
+            refractionDisplacement = displacement,
+            depth = depth,
+            blurRadius = blur.dp,
+            refractionFoldStrength = (0.10f + 0.35f * config.refraction).coerceIn(0f, 1f),
+            refractionDetailIntensity = (0.35f + 0.55f * config.refraction).coerceIn(0f, 1f),
+        )
+        specularIntensity(config.highlightStrength.coerceIn(0f, 1f))
+        ambientResponse((0.10f + 0.22f * config.blurRadius.coerceAtMost(40f) / 40f).coerceIn(0f, 1f))
+        edgeSoftness(1.dp)
+        chromaticAberrationStrength(dispersion)
+        chromaticAberrationMode(ChromaticAberrationMode.Simple)
+        alpha(1f)
+    }
+}
+
+/**
+ * Haze 2 Blur 样式（API 31–32 或未启用 Glass 时使用）：
+ * - opacity → 表面 tint（可读性下限 30%），accentColor 注入强调色 tint，highlightStrength → 白色高光 tint；
+ * - blurRadius：REDUCED 档封顶 18dp；SCRIM 档 0（禁用模糊）；
+ * - dispersion → 噪声颗粒；fallbackColorEffect 用于模糊不可用时的半透明回退。
+ */
+fun blurStyleFor(
+    config: ThemeConfig,
+    tier: ResolvedGlassTier = GlassTierResolver.resolve(config),
+): HazeBlurStyle {
     val dark = config.darkTheme
     val surfaceBase = if (dark) Color(0xFF101A2E) else Color(0xFFF6FAFF)
     val tintAlpha = config.opacity.coerceIn(0.30f, 0.95f)
@@ -84,22 +151,24 @@ fun glassHazeStyle(config: ThemeConfig, tier: ResolvedGlassTier = GlassTierResol
     val sheenAlpha = (0.06f + 0.14f * config.highlightStrength).coerceIn(0f, 0.22f)
     val blur = when (tier) {
         ResolvedGlassTier.FULL -> config.blurRadius
-        ResolvedGlassTier.REDUCED -> config.blurRadius.coerceAtMost(16f)
+        ResolvedGlassTier.REDUCED -> config.blurRadius.coerceAtMost(18f)
         ResolvedGlassTier.SCRIM -> 0f
-    }
+    }.coerceAtLeast(0f)
     val noise = (0.04f + 0.24f * config.dispersion).coerceIn(0f, 0.30f)
-    val tints = buildList {
-        add(HazeTint(surfaceBase.copy(alpha = tintAlpha)))
-        if (accentAlpha > 0f) add(HazeTint(Color(config.accentColor).copy(alpha = accentAlpha)))
-        if (config.highlightStrength > 0f) add(HazeTint(Color.White.copy(alpha = sheenAlpha)))
+    val effects = buildList {
+        add(HazeColorEffect.tint(surfaceBase.copy(alpha = tintAlpha)))
+        if (accentAlpha > 0f) add(HazeColorEffect.tint(Color(config.accentColor).copy(alpha = accentAlpha)))
+        if (config.highlightStrength > 0f) add(HazeColorEffect.tint(Color.White.copy(alpha = sheenAlpha)))
     }
-    return HazeStyle(
-        backgroundColor = surfaceBase,
-        tints = tints,
-        blurRadius = blur.dp,
-        noiseFactor = noise,
-        fallbackTint = HazeTint(surfaceBase.copy(alpha = 0.88f)),
-    )
+    return HazeBlurStyle {
+        blurEnabled(blur > 0f)
+        blurRadius(blur.dp)
+        noiseFactor(noise)
+        backgroundColor(Color.Transparent)
+        colorEffects(effects)
+        fallbackColorEffect(HazeColorEffect.tint(surfaceBase.copy(alpha = 0.90f)))
+        alpha(1f)
+    }
 }
 
 /**
@@ -108,7 +177,7 @@ fun glassHazeStyle(config: ThemeConfig, tier: ResolvedGlassTier = GlassTierResol
  */
 @Composable
 fun AppHazeHost(config: ThemeConfig, content: @Composable () -> Unit) {
-    val hazeState = rememberHazeState(blurEnabled = GlassTierResolver.resolve(config) != ResolvedGlassTier.SCRIM)
+    val hazeState = rememberHazeState()
     CompositionLocalProvider(LocalHazeState provides hazeState) {
         AppTheme(config) {
             GlassBackground(config) {
