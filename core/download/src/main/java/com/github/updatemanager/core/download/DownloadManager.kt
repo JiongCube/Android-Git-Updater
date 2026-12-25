@@ -1,6 +1,8 @@
 package com.github.updatemanager.core.download
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.provider.DocumentsContract
 import com.github.updatemanager.core.model.AppLogger
@@ -21,6 +23,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -64,6 +68,17 @@ class DownloadManager(
     @Volatile
     var onCompleted: ((DownloadRequest, File) -> Unit)? = null
 
+    /** 任务状态变化回调（persist=true 写入任务表用于进程恢复；false 表示移除）。 */
+    @Volatile
+    var onTaskChanged: ((DownloadRequest, Boolean) -> Unit)? = null
+
+    /** 仅 Wi-Fi 下载（由 AppGraph 根据设置同步）。 */
+    @Volatile
+    var wifiOnly: Boolean = false
+
+    /** 并发下载上限：同时最多 2 个任务下载，其余排队。 */
+    private val downloadSemaphore = Semaphore(2)
+
     /** 专门用于多镜像并发探测的客户端：单次探测总超时 6 秒，避免慢镜像拖住选路。 */
     private val probeClient: OkHttpClient by lazy {
         client.newBuilder().callTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS).build()
@@ -92,6 +107,7 @@ class DownloadManager(
             return false
         }
         requests[request.taskId] = request
+        runCatching { onTaskChanged?.invoke(request, true) }
         AppLogger.info("Download", "加入下载队列：${request.assetName}", "repo=${request.repoFullName}, 候选地址 ${request.urls.size} 个")
         val existing = jobs[request.taskId]
         if (existing?.isActive == true) return false
@@ -113,6 +129,7 @@ class DownloadManager(
         AppLogger.info("Download", "暂停下载", "taskId=$taskId")
         jobs[taskId]?.cancel()
         jobs.remove(taskId)
+        requests[taskId]?.let { req -> runCatching { onTaskChanged?.invoke(req, false) } }
         _tasks.update { current ->
             val old = current[taskId] ?: return@update current
             current + (taskId to old.copy(status = DownloadStatus.PAUSED, speedBytesPerSec = 0))
@@ -124,6 +141,7 @@ class DownloadManager(
         if (jobs[taskId]?.isActive == true) return false
         if (_tasks.value[taskId]?.status == DownloadStatus.COMPLETED) return false
         AppLogger.info("Download", "继续下载：${request.assetName}", "taskId=$taskId")
+        runCatching { onTaskChanged?.invoke(request, true) }
         _tasks.update { current ->
             val old = current[taskId] ?: return@update current
             current + (taskId to old.copy(status = DownloadStatus.QUEUED, error = null))
@@ -137,8 +155,9 @@ class DownloadManager(
         AppLogger.info("Download", "取消下载", "taskId=$taskId")
         jobs.remove(taskId)?.cancel()
         val request = requests.remove(taskId)
-        if (request != null && _tasks.value[taskId]?.status != DownloadStatus.COMPLETED) {
-            partFile(request).delete()
+        if (request != null) {
+            runCatching { onTaskChanged?.invoke(request, false) }
+            if (_tasks.value[taskId]?.status != DownloadStatus.COMPLETED) partFile(request).delete()
         }
         _tasks.update { it - taskId }
     }
@@ -169,8 +188,20 @@ class DownloadManager(
     }
 
     private suspend fun runDownload(request: DownloadRequest, resumeFromScratch: Boolean = false) {
+        downloadSemaphore.withPermit { runDownloadInner(request, resumeFromScratch) }
+    }
+
+    private suspend fun runDownloadInner(request: DownloadRequest, resumeFromScratch: Boolean = false) {
         val taskId = request.taskId
         if (resumeFromScratch) partFile(request).delete()
+        if (wifiOnly && !isOnWifi()) {
+            val msg = "已开启仅 Wi-Fi 下载，当前网络不是 Wi-Fi"
+            jobs.remove(taskId)
+            AppLogger.warn("Download", "跳过下载：$msg", request.assetName)
+            runCatching { onTaskChanged?.invoke(request, false) }
+            update(taskId) { it.copy(status = DownloadStatus.FAILED, speedBytesPerSec = 0, error = msg) }
+            return
+        }
         var lastError: String? = null
         val orderedUrls = if (request.urls.size > 1) orderByRaceSpeed(request.urls) else request.urls
         for (url in orderedUrls) {
@@ -186,6 +217,7 @@ class DownloadManager(
                 _completed.update { it + (taskId to file.absolutePath) }
                 runCatching { onCompleted?.invoke(request, file) }
                     .onFailure { AppLogger.warn("Download", "下载完成回调失败", it.message) }
+                runCatching { onTaskChanged?.invoke(request, false) }
                 update(taskId) {
                     it.copy(
                         status = DownloadStatus.COMPLETED,
@@ -212,6 +244,7 @@ class DownloadManager(
             }
         }
         jobs.remove(taskId)
+        runCatching { onTaskChanged?.invoke(request, false) }
         AppLogger.error("Download", "下载失败：${request.assetName}", lastError ?: "未知错误")
         update(taskId) {
             it.copy(
@@ -220,6 +253,14 @@ class DownloadManager(
                 error = lastError ?: "所有下载地址均失败",
             )
         }
+    }
+
+    private fun isOnWifi(): Boolean {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
 
     /**

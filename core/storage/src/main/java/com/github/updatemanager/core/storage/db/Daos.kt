@@ -245,3 +245,18 @@ interface AppVersionHistoryDao {
     @Query("DELETE FROM app_version_history")
     suspend fun clear()
 }
+
+@Dao
+interface DownloadTaskDao {
+    @Query("SELECT * FROM download_tasks")
+    suspend fun getAll(): List<DownloadTaskEntity>
+
+    @Upsert
+    suspend fun upsert(entity: DownloadTaskEntity)
+
+    @Query("DELETE FROM download_tasks WHERE taskId = :taskId")
+    suspend fun delete(taskId: String)
+
+    @Query("DELETE FROM download_tasks")
+    suspend fun clear()
+}

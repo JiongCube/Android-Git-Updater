@@ -18,7 +18,9 @@ import com.github.updatemanager.core.model.DownloadProgress
 import com.github.updatemanager.core.model.DownloadStatus
 import com.github.updatemanager.core.model.HomeWidgetTrigger
 import com.github.updatemanager.core.model.InstalledApp
+import com.github.updatemanager.core.model.AssetRule
 import com.github.updatemanager.core.model.MirrorKind
+import com.github.updatemanager.core.model.PackageEventBus
 import com.github.updatemanager.core.model.ReleaseInfo
 import com.github.updatemanager.core.model.RepoRef
 import com.github.updatemanager.core.model.RepoRefParser
@@ -29,9 +31,11 @@ import com.github.updatemanager.core.model.UpdateStatus
 import com.github.updatemanager.core.network.GithubRepository
 import com.github.updatemanager.core.storage.AppVersionHistoryRepository
 import com.github.updatemanager.core.storage.AssetRuleRepository
+import com.github.updatemanager.core.storage.SettingsStore
 import com.github.updatemanager.core.storage.SignatureRepository
 import com.github.updatemanager.core.storage.SkippedVersionRepository
 import com.github.updatemanager.core.storage.WatchRepository
+import com.github.updatemanager.core.storage.db.SkippedVersionEntity
 import com.github.updatemanager.core.storage.isTrackOnlyBinding
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -44,6 +48,14 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 enum class PromptStatus { READY, DOWNGRADE, ALREADY_INSTALLED, INVALID_APK, PACKAGE_MISMATCH, SIGNATURE_MISMATCH }
+
+enum class HomeFilter(val label: String) {
+    ALL("全部"),
+    UPDATABLE("可更新"),
+    SKIPPED("已跳过"),
+    TRACK_ONLY("仅关注"),
+    OTHER("其他"),
+}
 
 data class InstallPrompt(
     val taskId: String,
@@ -98,6 +110,14 @@ data class HomeUiState(
     val quickCheckLoading: Boolean = false,
     val quickCheckError: String? = null,
     val quickCheckResult: RepoQuickCheckResult? = null,
+    val homeFilter: HomeFilter = HomeFilter.ALL,
+    val searchQuery: String = "",
+    val lastCheckAt: Long = 0L,
+    val refreshProgress: String? = null,
+    val recommendations: List<RepoSummary> = emptyList(),
+    val recLoading: Boolean = false,
+    val recPage: Int = 0,
+    val recError: String? = null,
 ) {
     val pendingCount: Int
         get() = candidates.count {
@@ -115,6 +135,7 @@ class HomeViewModel(
     private val assetRuleRepo: AssetRuleRepository,
     private val skippedRepo: SkippedVersionRepository,
     private val versionHistoryRepo: AppVersionHistoryRepository,
+    private val settingsStore: SettingsStore,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(HomeUiState())
@@ -145,14 +166,164 @@ class HomeViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            settingsStore.lastCheckAt.collect { at -> _state.update { it.copy(lastCheckAt = at) } }
+        }
+        // 系统安装/卸载广播后自动刷新本机版本与候选状态
+        viewModelScope.launch {
+            PackageEventBus.events.collect { tick ->
+                if (tick > 0L && !_state.value.refreshing) refresh(forceRefresh = false)
+            }
+        }
+        // 推荐应用（不阻塞首屏检查）
+        viewModelScope.launch { loadRecommendationsInternal(next = false) }
         refresh(forceRefresh = true)
+    }
+
+    fun setHomeFilter(filter: HomeFilter) = _state.update { it.copy(homeFilter = filter) }
+
+    fun setSearchQuery(query: String) = _state.update { it.copy(searchQuery = query) }
+
+    // region 推荐 / 开屏缓存与渐进刷新
+
+    fun nextRecommendations() {
+        viewModelScope.launch { loadRecommendationsInternal(next = true) }
+    }
+
+    private suspend fun loadRecommendationsInternal(next: Boolean) {
+        if (_state.value.recLoading) return
+        val page = if (next) (_state.value.recPage + 1) % 4 else _state.value.recPage
+        _state.update { it.copy(recLoading = true, recError = null, recPage = page) }
+        try {
+            val items = github.searchRepositories(
+                query = "android in:name,description,topics stars:>300",
+                limit = 8,
+                sort = "stars",
+                order = "desc",
+                page = page + 1,
+            )
+            _state.update { it.copy(recLoading = false, recommendations = items) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            AppLogger.warn("Home", "加载推荐应用失败", e.message)
+            _state.update { it.copy(recLoading = false, recError = e.message ?: "推荐加载失败") }
+        }
+    }
+
+    /** 用本地 Release 缓存快速构造候选（不联网），供开屏/刷新期间立即展示。 */
+    private suspend fun cachedCandidate(
+        binding: AppBinding,
+        installedByPkg: Map<String, InstalledApp>,
+        rules: List<AssetRule>,
+        skipped: Map<String, SkippedVersionEntity>,
+    ): UpdateCandidate? {
+        val ref = RepoRefParser.parse(binding.repoFullName) ?: return null
+        val releases = github.getCachedReleases(ref) ?: return null
+        val trackOnly = isTrackOnlyBinding(binding)
+        val installedApp = if (trackOnly) null else installedByPkg[binding.packageName]
+        val includePre = watchRepo.findWatch(ref.fullName)?.includePrerelease ?: false
+        val app = installedApp ?: InstalledApp(
+            packageName = binding.packageName,
+            label = binding.appLabel.ifBlank { if (trackOnly) ref.name else binding.packageName },
+            versionName = binding.installedVersionName,
+            versionCode = binding.installedVersionCode,
+            signerSha256 = binding.signerSha256,
+        )
+        return mapCandidate(binding, ref, app, installedApp, releases, includePre, trackOnly, rules, skipped)
+    }
+
+    private fun mapCandidate(
+        binding: AppBinding,
+        ref: RepoRef,
+        app: InstalledApp,
+        installedApp: InstalledApp?,
+        releases: List<ReleaseInfo>,
+        includePrerelease: Boolean,
+        trackOnly: Boolean,
+        rules: List<AssetRule>,
+        skipped: Map<String, SkippedVersionEntity>,
+    ): UpdateCandidate {
+        if (trackOnly) {
+            return buildTrackOnlyCandidate(binding, ref, app, releases, includePrerelease, rules)
+        }
+        val resolved = UpdateResolver.resolve(app, ref, releases, includePrerelease, rules)
+        val skip = skipped["${app.packageName}@${ref.fullName}"]
+        return when {
+            installedApp == null -> resolved.copy(
+                status = UpdateStatus.UNKNOWN,
+                message = "本机未安装该应用（或系统不可见），无法确认当前版本",
+            )
+            skip != null && resolved.releaseTag == skip.tagName &&
+                (resolved.status == UpdateStatus.UPDATE_AVAILABLE || resolved.status == UpdateStatus.PRERELEASE_AVAILABLE) ->
+                resolved.copy(
+                    status = UpdateStatus.SKIPPED,
+                    message = "已跳过版本 ${skip.tagName}（后续新版本仍会提醒，可取消跳过）",
+                )
+            else -> resolved
+        }
+    }
+
+    /** 检查单个绑定仓库（联网）；返回候选，失败返回 ERROR 候选。 */
+    private suspend fun checkBinding(
+        binding: AppBinding,
+        installedByPkg: Map<String, InstalledApp>,
+        rules: List<AssetRule>,
+        skipped: Map<String, SkippedVersionEntity>,
+        forceRefresh: Boolean,
+    ): UpdateCandidate? {
+        val ref = RepoRefParser.parse(binding.repoFullName) ?: return null
+        val trackOnly = isTrackOnlyBinding(binding)
+        val installedApp = if (trackOnly) null else installedByPkg[binding.packageName]
+        if (installedApp != null) {
+            recordVersionChangeIfAny(binding, installedApp, ref.fullName, "check")
+            watchRepo.refreshBindingSnapshot(installedApp)
+            if (!installedApp.signerSha256.isNullOrBlank()) {
+                signatureRepo.verify(installedApp.packageName, installedApp.signerSha256, "installed")
+            }
+        }
+        val includePre = watchRepo.findWatch(ref.fullName)?.includePrerelease ?: false
+        val app = installedApp ?: InstalledApp(
+            packageName = binding.packageName,
+            label = binding.appLabel.ifBlank { if (trackOnly) ref.name else binding.packageName },
+            versionName = binding.installedVersionName,
+            versionCode = binding.installedVersionCode,
+            signerSha256 = binding.signerSha256,
+        )
+        return try {
+            val releases = github.getReleases(ref, forceRefresh)
+            watchRepo.markChecked(ref.fullName, null)
+            mapCandidate(binding, ref, app, installedApp, releases, includePre, trackOnly, rules, skipped)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            val msg = e.message ?: "拉取 Release 失败"
+            watchRepo.markChecked(ref.fullName, msg)
+            UpdateCandidate(
+                packageName = app.packageName,
+                appLabel = app.label,
+                repoFullName = ref.fullName,
+                installedVersionName = app.versionName,
+                installedVersionCode = app.versionCode,
+                status = UpdateStatus.ERROR,
+                message = msg,
+                trackOnly = trackOnly,
+            )
+        }
     }
 
     fun refresh(forceRefresh: Boolean = true) {
         if (_state.value.refreshing) return
         viewModelScope.launch {
             AppLogger.info("Home", "开始检查更新", if (forceRefresh) "强制刷新网络数据" else "优先使用本地缓存")
-            _state.update { it.copy(loading = it.candidates.isEmpty(), refreshing = true, error = null) }
+            _state.update {
+                it.copy(
+                    loading = it.candidates.isEmpty(),
+                    refreshing = true,
+                    error = null,
+                    refreshProgress = "准备检查…",
+                )
+            }
             try {
                 val installed = scanner.scan(includeSystem = false)
                 val installedByPkg = installed.associateBy { it.packageName }
@@ -161,88 +332,72 @@ class HomeViewModel(
                 val skipped = runCatching { skippedRepo.getAll() }
                     .getOrDefault(emptyList())
                     .associateBy { "${it.packageName}@${it.repoFullName}" }
-                val candidates = mutableListOf<UpdateCandidate>()
-                var firstError: String? = null
 
+                // 1) 先用本地缓存立即展示（不联网），检查期间界面可正常浏览、打开详情、绑定/解绑
+                val merged = LinkedHashMap<String, UpdateCandidate>()
                 for (binding in bindings) {
-                    val ref = RepoRefParser.parse(binding.repoFullName) ?: continue
-                    val trackOnly = isTrackOnlyBinding(binding)
-                    val installedApp = if (trackOnly) null else installedByPkg[binding.packageName]
-                    if (installedApp != null) {
-                        recordVersionChangeIfAny(binding, installedApp, ref.fullName, "check")
-                        watchRepo.refreshBindingSnapshot(installedApp)
-                        if (!installedApp.signerSha256.isNullOrBlank()) {
-                            signatureRepo.verify(installedApp.packageName, installedApp.signerSha256, "installed")
-                        }
-                    }
-                    val watched = watchRepo.findWatch(ref.fullName)
-                    val includePrerelease = watched?.includePrerelease ?: false
-                    val app = installedApp ?: InstalledApp(
-                        packageName = binding.packageName,
-                        label = binding.appLabel.ifBlank { if (trackOnly) ref.name else binding.packageName },
-                        versionName = binding.installedVersionName,
-                        versionCode = binding.installedVersionCode,
-                        signerSha256 = binding.signerSha256,
-                    )
-                    try {
-                        val releases = github.getReleases(ref, forceRefresh)
-                        watchRepo.markChecked(ref.fullName, null)
-                        if (trackOnly) {
-                            candidates += buildTrackOnlyCandidate(
-                                binding = binding,
-                                ref = ref,
-                                app = app,
-                                releases = releases,
-                                includePrerelease = includePrerelease,
-                                rules = rules,
-                            )
-                            continue
-                        }
-                        val resolved = UpdateResolver.resolve(app, ref, releases, includePrerelease, rules)
-                        val skip = skipped["${app.packageName}@${ref.fullName}"]
-                        candidates += when {
-                            installedApp == null -> resolved.copy(
-                                status = UpdateStatus.UNKNOWN,
-                                message = "本机未安装该应用（或系统不可见），无法确认当前版本",
-                            )
-                            skip != null && resolved.releaseTag == skip.tagName &&
-                                (resolved.status == UpdateStatus.UPDATE_AVAILABLE || resolved.status == UpdateStatus.PRERELEASE_AVAILABLE) ->
-                                resolved.copy(
-                                    status = UpdateStatus.SKIPPED,
-                                    message = "已跳过版本 ${skip.tagName}（后续新版本仍会提醒，可取消跳过）",
-                                )
-                            else -> resolved
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Throwable) {
-                        val msg = e.message ?: "拉取 Release 失败"
-                        watchRepo.markChecked(ref.fullName, msg)
-                        if (firstError == null) firstError = msg
-                        candidates += UpdateCandidate(
-                            packageName = app.packageName,
-                            appLabel = app.label,
-                            repoFullName = ref.fullName,
-                            installedVersionName = app.versionName,
-                            installedVersionCode = app.versionCode,
-                            status = UpdateStatus.ERROR,
-                            message = msg,
-                            trackOnly = trackOnly,
+                    val cached = cachedCandidate(binding, installedByPkg, rules, skipped)
+                    if (cached != null) merged[cached.packageName] = cached
+                }
+                if (merged.isNotEmpty()) {
+                    _state.update {
+                        it.copy(
+                            candidates = merged.values.sortedBy { c -> c.appLabel.lowercase() },
+                            loading = false,
                         )
                     }
                 }
-                // 固定按应用名排序：切换预发布开关时不改变卡片位置，避免界面跳动
-                val sorted = candidates.sortedBy { it.appLabel.lowercase() }
-                val pending = sorted.count { it.status == UpdateStatus.UPDATE_AVAILABLE || it.status == UpdateStatus.PRERELEASE_AVAILABLE }
-                AppLogger.info("Home", "检查更新完成", "绑定 ${bindings.size} 个应用，可更新 $pending 个，已跳过 ${sorted.count { it.status == UpdateStatus.SKIPPED }} 个${if (firstError != null) "，部分失败：$firstError" else ""}")
+
+                // 2) 逐个仓库网络检查，每完成一个就刷新一次界面（不必等全部结束）
+                var firstError: String? = null
+                bindings.forEachIndexed { index, binding ->
+                    _state.update {
+                        it.copy(refreshProgress = "正在检查 ${index + 1}/${bindings.size}：${binding.appLabel.ifBlank { binding.repoFullName }}")
+                    }
+                    val candidate = checkBinding(binding, installedByPkg, rules, skipped, forceRefresh)
+                    if (candidate != null) {
+                        val previous = merged[candidate.packageName]
+                        if (candidate.status == UpdateStatus.ERROR && previous != null) {
+                            // 网络刷新失败时保留缓存内容，只补充失败提示
+                            merged[candidate.packageName] = previous.copy(
+                                message = listOfNotNull(previous.message, "刷新失败：${candidate.message}").joinToString(" · "),
+                            )
+                            if (firstError == null) firstError = candidate.message
+                        } else {
+                            merged[candidate.packageName] = candidate
+                            if (candidate.status == UpdateStatus.ERROR && firstError == null) firstError = candidate.message
+                        }
+                        _state.update {
+                            it.copy(
+                                candidates = merged.values.sortedBy { c -> c.appLabel.lowercase() },
+                                loading = false,
+                            )
+                        }
+                    }
+                }
+                val activePkgs = bindings.map { it.packageName }.toSet()
+                val finalList = merged.values
+                    .filter { it.packageName in activePkgs }
+                    .sortedBy { it.appLabel.lowercase() }
+                val pending = finalList.count { it.status == UpdateStatus.UPDATE_AVAILABLE || it.status == UpdateStatus.PRERELEASE_AVAILABLE }
+                val now = System.currentTimeMillis()
+                runCatching { settingsStore.setLastCheckAt(now) }
+                AppLogger.info(
+                    "Home",
+                    "检查更新完成",
+                    "绑定 ${bindings.size} 个应用，可更新 $pending 个，已跳过 ${finalList.count { it.status == UpdateStatus.SKIPPED }} 个" +
+                        if (firstError != null) "，部分失败：$firstError" else "",
+                )
                 HomeWidgetTrigger.notifySummary(pending, bindings.size)
                 _state.update {
                     it.copy(
-                        candidates = sorted,
+                        candidates = finalList,
                         bindings = bindings,
                         loading = false,
                         refreshing = false,
                         error = firstError,
+                        refreshProgress = null,
+                        lastCheckAt = now,
                     )
                 }
             } catch (e: CancellationException) {
@@ -250,7 +405,12 @@ class HomeViewModel(
             } catch (e: Throwable) {
                 AppLogger.error("Home", "检查更新失败", e)
                 _state.update {
-                    it.copy(loading = false, refreshing = false, error = e.message ?: "检查更新失败")
+                    it.copy(
+                        loading = false,
+                        refreshing = false,
+                        refreshProgress = null,
+                        error = e.message ?: "检查更新失败",
+                    )
                 }
             }
         }
@@ -318,6 +478,7 @@ class HomeViewModel(
             targetVersionName = VersionExtractor.fromRelease(target.tagName, target.name),
             asset = asset,
             assetCount = target.assets.size,
+            releaseBody = target.body,
             message = buildString {
                 append("仅关注仓库 · ${target.assets.size} 个发布产物")
                 if (asset != null) append(" · 匹配：${asset.name}") else append(" · 未匹配到 APK 附件")
@@ -651,6 +812,24 @@ class HomeViewModel(
         if (DownloadCenter.manager.enqueue(request)) {
             startDownloadNotification(appContext, taskId)
         }
+    }
+
+    /** 一键下载当前所有可更新应用（并发上限由 DownloadManager 控制为 2 个）。 */
+    fun downloadAllUpdatable() {
+        val targets = _state.value.candidates.filter { c ->
+            !c.trackOnly && c.asset != null &&
+                (c.status == UpdateStatus.UPDATE_AVAILABLE || c.status == UpdateStatus.PRERELEASE_AVAILABLE) &&
+                DownloadCenter.manager.tasks.value[taskId(c)]?.let {
+                    it.status == DownloadStatus.FAILED || it.status == DownloadStatus.CANCELED
+                } ?: true
+        }
+        if (targets.isEmpty()) {
+            _state.update { it.copy(message = "没有待下载的更新") }
+            return
+        }
+        targets.forEach { download(it) }
+        AppLogger.info("Home", "批量下载更新", "共 ${targets.size} 个任务，最多同时下载 2 个")
+        _state.update { it.copy(message = "已提交 ${targets.size} 个下载任务（最多同时下载 2 个）") }
     }
 
     fun pauseDownload(taskId: String) = DownloadCenter.manager.pause(taskId)

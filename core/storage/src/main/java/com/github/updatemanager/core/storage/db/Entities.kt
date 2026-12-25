@@ -139,3 +139,17 @@ data class AssetRuleEntity(
     val excludePattern: String = "",
     val builtIn: Boolean = false,
 )
+
+/** 进行中的下载任务（用于进程被杀后恢复断点续传）。 */
+@Serializable
+@Entity(tableName = "download_tasks")
+data class DownloadTaskEntity(
+    @PrimaryKey val taskId: String,
+    val packageName: String = "",
+    val repoFullName: String = "",
+    val assetName: String = "",
+    /** URL 列表，按换行分隔。 */
+    val urlsJson: String = "",
+    val expectedSha256: String? = null,
+    val updatedAt: Long = 0L,
+)

@@ -38,6 +38,8 @@ interface ReleaseCacheStore {
 interface GithubRepository {
     suspend fun getRepo(ref: RepoRef): RepoSummary
     suspend fun getReleases(ref: RepoRef, forceRefresh: Boolean = false): List<ReleaseInfo>
+    /** 仅从本地缓存读取 Releases（不联网、忽略 TTL）；无缓存返回 null。 */
+    suspend fun getCachedReleases(ref: RepoRef): List<ReleaseInfo>?
     suspend fun getLatestRelease(ref: RepoRef): ReleaseInfo
     suspend fun getReadme(ref: RepoRef): ReadmeInfo
     suspend fun getForks(ref: RepoRef, page: Int = 1): List<ForkInfo>
@@ -106,6 +108,9 @@ class DefaultGithubRepository(
             }
         }
     }
+
+    override suspend fun getCachedReleases(ref: RepoRef): List<ReleaseInfo>? =
+        runCatching { cacheStore?.getCachedReleases(ref.fullName)?.releases }.getOrNull()
 
     override suspend fun getLatestRelease(ref: RepoRef): ReleaseInfo =
         request("/repos/${ref.owner}/${ref.name}/releases/latest") { api.getLatestRelease(it) }

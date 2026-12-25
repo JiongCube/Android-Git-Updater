@@ -4,7 +4,7 @@
 
 - 规格基线：`GitHub更新管理器-开发方案.md`（2026-12-24 汇总定稿）
 - 工具链：Gradle `9.3.1` / AGP `9.1.0`（内置 Kotlin）/ Kotlin `2.4.20` / KSP `2.3.16` / Compose BOM `2026.09.00` / compileSdk `37`（需 Android SDK Platform 37.0 + Build-Tools 37.0.0）
-- 当前版本：`0.10.0-p9`（主应用，versionCode 11）+ `1.0.0`（可选离线翻译插件 APK）（`minSdk 26` / `targetSdk 36`，Kotlin 2.1.20 + Compose 1.8.2 / BOM 2025.05.01）
+- 当前版本：`0.11.0-p10`（主应用，versionCode 12）+ `1.0.0`（可选离线翻译插件 APK）（`minSdk 26` / `targetSdk 36`，Kotlin 2.1.20 + Compose 1.8.2 / BOM 2025.05.01）
 - 玻璃渲染：Haze `2.0.1`（`haze-glass` / `haze-blur`；Android 13+ 使用 AGSL RuntimeShader 实时折射、色散与 Glass 材质，Android 12 使用实时模糊）
 - Markdown：Markwon `4.6.2`（core / ext-tables / ext-tasklist / ext-strikethrough）
 - 包名：`com.github.updatemanager`
@@ -17,8 +17,44 @@ export ANDROID_HOME=/opt/android-sdk   # 或修改 local.properties 的 sdk.dir
 ./gradlew :core:model:test :core:apk:testDebugUnitTest
 ```
 
-产物：`app/build/outputs/apk/debug/app-debug.apk`，以及便于分发的 `dist/github-update-manager-0.10.0-p9-debug.apk`。
+产物：`app/build/outputs/apk/debug/app-debug.apk`，以及便于分发的 `dist/github-update-manager-0.11.0-p10-debug.apk`。
 可选离线翻译插件（独立模块 `plugin:offline-translate`）：`./gradlew :plugin:offline-translate:assembleDebug` → `dist/github-update-manager-offline-translate-plugin-1.0.0-debug.apk`。
+
+## 0.11.0-p10 新增
+
+### 默认「清爽无玻璃」主题 + 性能优化
+- 新增 `GlassTier.NONE` 与默认预设「清爽无玻璃（默认）」：纯色背景、纯色卡片 + 轻描边、无背景模糊 / 无 AGSL 折射 / 无光斑，开屏与滚动更流畅；需要液态玻璃时可在设置切换 iOS 液态玻璃 / OriginOS / 深色磨砂等预设，或单独打开「启用液态玻璃」开关。
+- 旧版本默认（iOS 液态玻璃）用户升级后一次性自动迁移到新默认主题（用户主动选择的其他预设保持不变）；背景在 NONE 档下不渲染 4 枚大模糊光斑，也不采样 hazeSource。
+- UI 动画：页面导航加入淡入 + 轻微滑动转场；GlassButton 按压缩放动画；详情页卡片展开/收起 `animateContentSize`；首页与详情列表项 `animateItem`；滚动列表顶部 18dp 渐隐遮罩。
+
+### 界面布局修复（滑动框不再被截断）
+- 所有横向滚动的芯片/按钮行（发现页榜单与分类、Issues/Forks 筛选、设置页预设/引擎/间隔/免打扰时段、收藏编辑建议、仓库 topics 等）改为 `FlowRow` 自动换行，不再出现边缘被裁切。
+- 首页顶栏操作图标由 5 个收拢为「刷新 + 设置 + 更多菜单（发现仓库 / 下载历史 / 我的收藏 / 应用版本变更 / 单独检测仓库）」，标题与副标题不再被挤成「更新…」「2 个已绑…」。
+- 仓库浏览页签由可滚动 `ScrollableTabRow` 改为自动换行的按钮组，避免页签被截断；首页 / 详情页卡片操作行改为可换行布局。
+
+### 检查更新不阻塞 + 缓存优先展示
+- 打开应用立即用本地 Release 缓存渲染已绑定应用（不等待网络），随后逐个仓库联网检查并**每完成一个就更新界面**；当前检查进度显示为「正在检查 x/y：仓库名」。
+- 检查期间可正常浏览缓存内容、打开详情、绑定/解绑、切换筛选；单个仓库网络失败时保留其缓存内容并附加「刷新失败」提示，不再整块清空。
+- 首页新增状态筛选（全部 / 可更新 / 已跳过 / 仅关注 / 其他，带计数）、搜索（应用名 / 包名 / 仓库）与「全部下载」批量下载入口。
+
+### 上次检查时间 / 更新时间
+- 首页 Summary 显示「上次检查：MM-dd HH:mm · 已绑定 N 个应用」，检查中显示实时进度；详情页头部显示「上次检查」；设置页检查与通知区块也显示上次检查时间；后台定时检查完成后同样写入。
+- 全部检查结束后写入 DataStore（持久化），重启应用后仍保留。
+
+### 测速页直接显示延迟
+- 设置 → 多镜像管理：顶部展示「官方直连」当前延迟 / 失败 / 未测速与「当前优先 / 当前靠后」状态；每个镜像行内直接显示「延迟：xxx ms / 失败 / 未测速」（优先取最近一次测速结果，其次取最近请求的健康度延迟），无需翻看结果列表。
+
+### Komi Store 风格推荐与更新内容界面
+- 首页新增「为你推荐」横向卡片区：展示热门 Android 开源仓库（全名、简介、★ 数、语言、topics），点击进入仓库浏览；支持「换一批」切换分页；加载失败不影响首页其他内容。
+- 新增 `ReleaseNotesSheet` 底部弹层（Komi 风格更新内容界面）：应用名 / 仓库、版本迁移大字（旧 → 新）、稳定/预发布标签、发布时间与安装包信息、可滚动 Markdown 更新日志、底部「下载更新 / 版本详情 / 仓库 / 跳过此版本 / 关闭」。首页卡片「更新内容」与版本时间线「更新内容」均使用该弹层；详情页弹层内还支持「翻译为中文 / 清除译文」。
+
+### 安装结果回执 + 下载任务持久化 + 下载策略
+- AppGraph 注册系统包广播（`PACKAGE_ADDED / REPLACED / REMOVED`）：检测到已绑定应用版本变化时自动写入版本变更历史（来源 `install`）、刷新绑定快照与签名指纹、通知首页自动刷新与小组件/磁贴更新。
+- 新增 Room 表 `download_tasks`（数据库 v5→v6 迁移）：入队/继续时持久化任务（URL 列表、SHA-256 等），完成/失败/取消/暂停时移除；应用启动时自动恢复上次进程被杀时未完成的任务并断点续传。
+- 下载并发上限 2（其余排队）；新增「仅 Wi-Fi 下载」开关（移动数据下会直接失败并提示，不消耗流量）。
+
+### 通知免打扰时段
+- 设置 → 检查与通知新增「通知免打扰时段」（开始/结束小时可选，默认 22:00–08:00）：时段内后台检查仍会执行并记录日志，但不会弹出更新通知。
 
 ## 0.10.0-p9 新增
 

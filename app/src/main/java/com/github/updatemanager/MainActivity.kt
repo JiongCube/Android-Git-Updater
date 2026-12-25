@@ -5,6 +5,11 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -57,7 +62,20 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun AppNavHost(graph: AppGraph) {
     val navController = rememberNavController()
-    NavHost(navController = navController, startDestination = "home") {
+    NavHost(
+        navController = navController,
+        startDestination = "home",
+        enterTransition = {
+            fadeIn(animationSpec = tween(220)) +
+                slideInHorizontally(animationSpec = tween(260)) { it / 10 }
+        },
+        exitTransition = { fadeOut(animationSpec = tween(160)) },
+        popEnterTransition = { fadeIn(animationSpec = tween(220)) },
+        popExitTransition = {
+            fadeOut(animationSpec = tween(180)) +
+                slideOutHorizontally(animationSpec = tween(220)) { it / 14 }
+        },
+    ) {
         composable("home") {
             val viewModel: HomeViewModel = viewModel(
                 factory = viewModelFactory {
@@ -72,6 +90,7 @@ private fun AppNavHost(graph: AppGraph) {
                             assetRuleRepo = graph.assetRuleRepo,
                             skippedRepo = graph.skippedRepo,
                             versionHistoryRepo = graph.appVersionHistory,
+                            settingsStore = graph.settingsStore,
                         )
                     }
                 },

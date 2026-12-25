@@ -64,6 +64,11 @@ data class SettingsUiState(
     val backgroundCheckEnabled: Boolean = true,
     val autoCheckHours: Int = 6,
     val shizukuEnabled: Boolean = false,
+    val lastCheckAt: Long = 0L,
+    val wifiOnlyDownload: Boolean = false,
+    val quietHoursEnabled: Boolean = false,
+    val quietStartHour: Int = 22,
+    val quietEndHour: Int = 8,
     val offlinePluginInstalled: Boolean = false,
     val offlinePluginLabel: String = "",
     val offlinePluginVersion: String = "",
@@ -187,6 +192,21 @@ class SettingsViewModel(
             settingsStore.shizukuInstallEnabled.collect { enabled ->
                 _state.update { it.copy(shizukuEnabled = enabled) }
             }
+        }
+        viewModelScope.launch {
+            settingsStore.lastCheckAt.collect { at -> _state.update { it.copy(lastCheckAt = at) } }
+        }
+        viewModelScope.launch {
+            settingsStore.wifiOnlyDownload.collect { enabled -> _state.update { it.copy(wifiOnlyDownload = enabled) } }
+        }
+        viewModelScope.launch {
+            settingsStore.quietHoursEnabled.collect { enabled -> _state.update { it.copy(quietHoursEnabled = enabled) } }
+        }
+        viewModelScope.launch {
+            settingsStore.quietStartHour.collect { hour -> _state.update { it.copy(quietStartHour = hour) } }
+        }
+        viewModelScope.launch {
+            settingsStore.quietEndHour.collect { hour -> _state.update { it.copy(quietEndHour = hour) } }
         }
         viewModelScope.launch {
             assetRuleRepo.observeRules().collect { rules ->
@@ -325,6 +345,28 @@ class SettingsViewModel(
         viewModelScope.launch {
             settingsStore.setIncludePrereleaseDefault(enabled)
         }
+    }
+
+    fun setWifiOnlyDownload(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setWifiOnlyDownload(enabled)
+            AppLogger.info("Settings", if (enabled) "已开启仅 Wi-Fi 下载" else "已关闭仅 Wi-Fi 下载")
+        }
+    }
+
+    fun setQuietHoursEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setQuietHoursEnabled(enabled)
+            AppLogger.info("Settings", if (enabled) "已开启通知免打扰时段" else "已关闭通知免打扰时段")
+        }
+    }
+
+    fun setQuietStartHour(hour: Int) {
+        viewModelScope.launch { settingsStore.setQuietStartHour(hour) }
+    }
+
+    fun setQuietEndHour(hour: Int) {
+        viewModelScope.launch { settingsStore.setQuietEndHour(hour) }
     }
 
     fun setShizukuInstallEnabled(enabled: Boolean) {

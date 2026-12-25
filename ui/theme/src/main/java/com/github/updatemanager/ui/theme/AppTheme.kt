@@ -35,7 +35,7 @@ import dev.chrisbanes.haze.glass.GlassStyle
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 
-enum class ResolvedGlassTier { FULL, REDUCED, SCRIM }
+enum class ResolvedGlassTier { FULL, REDUCED, SCRIM, NONE }
 
 object GlassTierResolver {
     /**
@@ -51,6 +51,7 @@ object GlassTierResolver {
         powerSave: Boolean = false,
     ): ResolvedGlassTier {
         return when (config.glassTier) {
+            GlassTier.NONE -> ResolvedGlassTier.NONE
             GlassTier.FULL -> ResolvedGlassTier.FULL
             GlassTier.REDUCED -> ResolvedGlassTier.REDUCED
             GlassTier.SCRIM -> ResolvedGlassTier.SCRIM
@@ -152,7 +153,7 @@ fun blurStyleFor(
     val blur = when (tier) {
         ResolvedGlassTier.FULL -> config.blurRadius
         ResolvedGlassTier.REDUCED -> config.blurRadius.coerceAtMost(18f)
-        ResolvedGlassTier.SCRIM -> 0f
+        ResolvedGlassTier.SCRIM, ResolvedGlassTier.NONE -> 0f
     }.coerceAtLeast(0f)
     val noise = (0.04f + 0.24f * config.dispersion).coerceIn(0f, 0.30f)
     val effects = buildList {
@@ -178,7 +179,8 @@ fun blurStyleFor(
 @Composable
 fun AppHazeHost(config: ThemeConfig, content: @Composable () -> Unit) {
     val hazeState = rememberHazeState()
-    CompositionLocalProvider(LocalHazeState provides hazeState) {
+    val tier = GlassTierResolver.resolve(config)
+    CompositionLocalProvider(LocalHazeState provides if (tier == ResolvedGlassTier.NONE) null else hazeState) {
         AppTheme(config) {
             GlassBackground(config) {
                 content()
@@ -250,7 +252,12 @@ fun GlassBackground(
     val accent = Color(config.accentColor)
     val pink = if (dark) Color(0xFFEC4899) else Color(0xFFFF7AD9)
     val cyan = if (dark) Color(0xFF22D3EE) else Color(0xFF38D9F5)
+    val flat = GlassTierResolver.resolve(config) == ResolvedGlassTier.NONE
+    val flatColor = if (dark) Color(0xFF0E1320) else Color(0xFFF3F5FA)
     Box(modifier = modifier.fillMaxSize()) {
+        if (flat) {
+            Box(modifier = Modifier.matchParentSize().background(flatColor))
+        } else {
         Box(
             modifier = Modifier
                 .matchParentSize()
@@ -300,6 +307,7 @@ fun GlassBackground(
                     )
                 }
             }
+        }
         }
         content()
     }

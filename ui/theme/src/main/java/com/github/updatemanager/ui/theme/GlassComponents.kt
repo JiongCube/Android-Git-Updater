@@ -1,10 +1,15 @@
 package com.github.updatemanager.ui.theme
 
 import android.os.Build
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,13 +32,20 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -62,17 +74,29 @@ fun GlassCard(
 ) {
     val hazeState = LocalHazeState.current
     val tier = GlassTierResolver.resolve(config)
-    val activeHaze = hazeState?.takeIf { tier != ResolvedGlassTier.SCRIM && config.blurRadius > 0f }
+    val activeHaze = hazeState?.takeIf {
+        tier != ResolvedGlassTier.SCRIM && tier != ResolvedGlassTier.NONE && config.blurRadius > 0f
+    }
     val shape = RoundedCornerShape(cornerRadius)
     val accent = Color(config.accentColor)
     val white = Color.White
-    val borderBrush = Brush.linearGradient(
-        listOf(
-            white.copy(alpha = (0.9f * config.highlightStrength).coerceIn(0.12f, 0.95f)),
-            accent.copy(alpha = (0.16f + 0.22f * config.refraction).coerceIn(0.05f, 0.4f)),
-            white.copy(alpha = 0.12f),
-        ),
-    )
+    val flat = tier == ResolvedGlassTier.NONE
+    val borderBrush = if (flat) {
+        Brush.linearGradient(
+            listOf(
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.38f),
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.16f),
+            ),
+        )
+    } else {
+        Brush.linearGradient(
+            listOf(
+                white.copy(alpha = (0.9f * config.highlightStrength).coerceIn(0.12f, 0.95f)),
+                accent.copy(alpha = (0.16f + 0.22f * config.refraction).coerceIn(0.05f, 0.4f)),
+                white.copy(alpha = 0.12f),
+            ),
+        )
+    }
     val sheen = if (config.darkTheme) {
         Brush.verticalGradient(
             listOf(
@@ -102,11 +126,13 @@ fun GlassCard(
         ResolvedGlassTier.FULL -> 12.dp
         ResolvedGlassTier.REDUCED -> 8.dp
         ResolvedGlassTier.SCRIM -> 2.dp
+        ResolvedGlassTier.NONE -> 1.dp
     }
     var base = modifier
         .shadow(elevation = elevation, shape = shape, clip = false)
         .clip(shape)
     base = when {
+        flat -> base.background(if (config.darkTheme) Color(0xFF1A2130) else Color(0xFFFFFFFF), shape)
         activeHaze != null && tier == ResolvedGlassTier.FULL && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
             base.glassMaterial(activeHaze, config, cornerRadius, tier)
         activeHaze != null -> base.hazeBlur(input = HazeInput.Sources(activeHaze), style = blurStyleFor(config, tier))
@@ -116,10 +142,12 @@ fun GlassCard(
             base.background(surface, shape)
         }
     }
-    base = base
-        .background(sheen, shape)
-        .background(specular, shape)
-        .border(BorderStroke(1.2.dp, borderBrush), shape)
+    if (!flat) {
+        base = base
+            .background(sheen, shape)
+            .background(specular, shape)
+    }
+    base = base.border(BorderStroke(if (flat) 0.8.dp else 1.2.dp, borderBrush), shape)
     if (onClick != null) base = base.clickable { onClick() }
     Column(modifier = base.padding(contentPadding), content = content)
 }
@@ -163,12 +191,23 @@ fun GlassButton(
             contentColor = MaterialTheme.colorScheme.onSurface,
         )
     }
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.955f else 1f,
+        animationSpec = spring(dampingRatio = 0.66f, stiffness = Spring.StiffnessMediumLow),
+        label = "glass-button-press",
+    )
     Button(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier.graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        },
         enabled = enabled,
         shape = RoundedCornerShape(14.dp),
         colors = colors,
+        interactionSource = interactionSource,
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
     ) {
         Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -197,17 +236,29 @@ fun GlassTopBar(
     val config = AppThemeTokens.config
     val hazeState = LocalHazeState.current
     val tier = GlassTierResolver.resolve(config)
-    val activeHaze = hazeState?.takeIf { tier != ResolvedGlassTier.SCRIM && config.blurRadius > 0f }
+    val activeHaze = hazeState?.takeIf {
+        tier != ResolvedGlassTier.SCRIM && tier != ResolvedGlassTier.NONE && config.blurRadius > 0f
+    }
+    val flat = tier == ResolvedGlassTier.NONE
     val shape = RoundedCornerShape(30.dp)
     val accent = Color(config.accentColor)
     val white = Color.White
-    val borderBrush = Brush.linearGradient(
-        listOf(
-            white.copy(alpha = (0.85f * config.highlightStrength).coerceIn(0.12f, 0.9f)),
-            accent.copy(alpha = 0.22f),
-            white.copy(alpha = 0.12f),
-        ),
-    )
+    val borderBrush = if (flat) {
+        Brush.linearGradient(
+            listOf(
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.38f),
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.16f),
+            ),
+        )
+    } else {
+        Brush.linearGradient(
+            listOf(
+                white.copy(alpha = (0.85f * config.highlightStrength).coerceIn(0.12f, 0.9f)),
+                accent.copy(alpha = 0.22f),
+                white.copy(alpha = 0.12f),
+            ),
+        )
+    }
     val sheen = Brush.verticalGradient(
         listOf(
             white.copy(alpha = (if (config.darkTheme) 0.16f else 0.55f) * config.highlightStrength),
@@ -220,7 +271,9 @@ fun GlassTopBar(
         radius = 340f,
     )
     var capsule = Modifier.fillMaxWidth().clip(shape)
+    if (flat) capsule = capsule.shadow(1.dp, shape, clip = false)
     capsule = when {
+        flat -> capsule.background(if (config.darkTheme) Color(0xFF1A2130) else Color(0xFFFFFFFF), shape)
         activeHaze != null && tier == ResolvedGlassTier.FULL && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
             capsule.glassMaterial(activeHaze, config, 30.dp, tier)
         activeHaze != null -> capsule.hazeBlur(input = HazeInput.Sources(activeHaze), style = blurStyleFor(config, tier))
@@ -230,10 +283,12 @@ fun GlassTopBar(
             capsule.background(surface, shape)
         }
     }
-    capsule = capsule
-        .background(sheen, shape)
-        .background(specular, shape)
-        .border(BorderStroke(1.2.dp, borderBrush), shape)
+    if (!flat) {
+        capsule = capsule
+            .background(sheen, shape)
+            .background(specular, shape)
+    }
+    capsule = capsule.border(BorderStroke(if (flat) 0.8.dp else 1.2.dp, borderBrush), shape)
 
     Box(
         modifier = modifier
@@ -348,3 +403,23 @@ private fun Modifier.glassMaterial(
     input = HazeInput.Sources(state),
     style = glassStyleFor(config, cornerRadius, tier),
 )
+
+/** 列表顶部边缘渐隐：滚动内容在靠近顶栏处平滑淡出，避免卡片被“切一半”的生硬观感。 */
+fun Modifier.edgeFadeTop(fadeHeight: Dp = 20.dp): Modifier = this
+    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        val h = fadeHeight.toPx().coerceAtMost(size.height)
+        if (h > 0f) {
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(Color.Black, Color.Transparent),
+                    startY = 0f,
+                    endY = h,
+                ),
+                topLeft = Offset.Zero,
+                size = Size(size.width, h),
+                blendMode = BlendMode.DstOut,
+            )
+        }
+    }

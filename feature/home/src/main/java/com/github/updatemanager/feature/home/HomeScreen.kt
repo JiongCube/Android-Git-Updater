@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.github.updatemanager.feature.home
 
 import android.Manifest
@@ -16,6 +18,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +34,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,10 +42,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -87,8 +95,13 @@ import com.github.updatemanager.ui.theme.GlassPill
 import com.github.updatemanager.ui.theme.GlassTextField
 import com.github.updatemanager.ui.theme.GlassTextButton
 import com.github.updatemanager.ui.theme.GlassTopBar
+import com.github.updatemanager.ui.theme.ReleaseNotesSheet
+import com.github.updatemanager.ui.theme.edgeFadeTop
 import com.github.updatemanager.ui.theme.formatBytes
 import com.github.updatemanager.ui.theme.formatIsoDate
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun HomeRoute(
@@ -103,6 +116,21 @@ fun HomeRoute(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    var showMenu by remember { mutableStateOf(false) }
+    var notesCandidate by remember { mutableStateOf<UpdateCandidate?>(null) }
+    val filteredCandidates = state.candidates.filter { c ->
+        val matchFilter = when (state.homeFilter) {
+            HomeFilter.ALL -> true
+            HomeFilter.UPDATABLE -> c.status == UpdateStatus.UPDATE_AVAILABLE || c.status == UpdateStatus.PRERELEASE_AVAILABLE
+            HomeFilter.SKIPPED -> c.status == UpdateStatus.SKIPPED
+            HomeFilter.TRACK_ONLY -> c.trackOnly
+            HomeFilter.OTHER -> c.status != UpdateStatus.UPDATE_AVAILABLE &&
+                c.status != UpdateStatus.PRERELEASE_AVAILABLE &&
+                c.status != UpdateStatus.SKIPPED && !c.trackOnly
+        }
+        val q = state.searchQuery.trim()
+        matchFilter && (q.isBlank() || c.appLabel.contains(q, true) || c.packageName.contains(q, true) || c.repoFullName.contains(q, true))
+    }
 
     // region 权限：通知 + 安装未知应用 + 读取已安装应用列表（自动弹窗引导，返回页面时自动刷新状态）
     var notificationsGranted by remember { mutableStateOf(hasNotificationPermission(context)) }
@@ -170,27 +198,30 @@ fun HomeRoute(
         Column(modifier = Modifier.fillMaxSize().padding(padding).windowInsetsPadding(WindowInsets.safeDrawing)) {
             GlassTopBar(
                 title = "更新管理",
-                subtitle = "${state.bindings.size} 个已绑定应用 · 待更新 ${state.pendingCount} 个",
+                subtitle = "${state.bindings.size} 个已绑定 · 待更新 ${state.pendingCount}",
                 actions = {
-                    IconButton(onClick = onOpenDiscover) {
-                        Icon(Icons.Filled.Search, contentDescription = "发现仓库", tint = MaterialTheme.colorScheme.onBackground)
-                    }
-                    IconButton(onClick = onOpenDownloads) {
-                        Icon(Icons.Filled.List, contentDescription = "下载历史与回滚", tint = MaterialTheme.colorScheme.onBackground)
-                    }
-                    IconButton(onClick = onOpenFavorites) {
-                        Icon(Icons.Filled.Favorite, contentDescription = "我的收藏", tint = MaterialTheme.colorScheme.onBackground)
-                    }
                     IconButton(onClick = { viewModel.refresh(forceRefresh = true) }) {
                         Icon(Icons.Filled.Refresh, contentDescription = "检查更新", tint = MaterialTheme.colorScheme.onBackground)
                     }
                     IconButton(onClick = onOpenSettings) {
                         Icon(Icons.Filled.Settings, contentDescription = "设置", tint = MaterialTheme.colorScheme.onBackground)
                     }
+                    Box {
+                        IconButton(onClick = { showMenu = true }) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = "更多", tint = MaterialTheme.colorScheme.onBackground)
+                        }
+                        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                            DropdownMenuItem(text = { Text("发现仓库") }, onClick = { showMenu = false; onOpenDiscover() })
+                            DropdownMenuItem(text = { Text("下载历史与回滚") }, onClick = { showMenu = false; onOpenDownloads() })
+                            DropdownMenuItem(text = { Text("我的收藏") }, onClick = { showMenu = false; onOpenFavorites() })
+                            DropdownMenuItem(text = { Text("应用版本变更") }, onClick = { showMenu = false; onOpenAppHistory() })
+                            DropdownMenuItem(text = { Text("单独检测仓库") }, onClick = { showMenu = false; viewModel.openQuickCheck() })
+                        }
+                    }
                 },
             )
             LazyColumn(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().edgeFadeTop(18.dp),
                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -204,6 +235,15 @@ fun HomeRoute(
                         onOpenAppHistory = onOpenAppHistory,
                         onQuickCheck = viewModel::openQuickCheck,
                     )
+                }
+                if (state.recommendations.isNotEmpty() || state.recLoading || !state.recError.isNullOrBlank()) {
+                    item(key = "recommend") {
+                        RecommendSection(
+                            state = state,
+                            onOpenRepo = onOpenRepo,
+                            onNext = viewModel::nextRecommendations,
+                        )
+                    }
                 }
                 if (!notificationsGranted || !canInstallPackages || !canReadApps) {
                     item(key = "permissions") {
@@ -244,6 +284,23 @@ fun HomeRoute(
                         }
                     }
                 }
+                if (state.candidates.isNotEmpty()) {
+                    item(key = "filters") { HomeFiltersBar(state = state, viewModel = viewModel) }
+                }
+                if (state.candidates.isEmpty() && state.loading) {
+                    item(key = "loading") {
+                        GlassCard {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                LinearProgressIndicator(modifier = Modifier.width(48.dp))
+                                Text(
+                                    state.refreshProgress ?: "正在检查更新…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
                 if (!state.loading && state.candidates.isEmpty()) {
                     item(key = "empty") {
                         GlassCard {
@@ -259,23 +316,37 @@ fun HomeRoute(
                         }
                     }
                 }
-                items(state.candidates, key = { it.packageName }) { candidate ->
-                    UpdateCard(
-                        candidate = candidate,
-                        download = state.downloads[viewModel.taskId(candidate)],
-                        onDownload = { viewModel.download(candidate) },
-                        onPause = { viewModel.pauseDownload(viewModel.taskId(candidate)) },
-                        onResume = { viewModel.resumeDownload(viewModel.taskId(candidate)) },
-                        onCancel = { viewModel.cancelDownload(viewModel.taskId(candidate)) },
-                        onInstall = { viewModel.recheckDownloaded(viewModel.taskId(candidate)) },
-                        onDetail = { onOpenDetail(candidate.repoFullName, if (candidate.trackOnly) "" else candidate.packageName) },
-                        onRepo = { onOpenRepo(candidate.repoFullName) },
-                        onUnbind = { viewModel.unbind(candidate) },
-                        onTogglePrerelease = { viewModel.togglePrerelease(candidate) },
-                        onSkip = { viewModel.skipCurrentVersion(candidate) },
-                        onUnskip = { viewModel.unskipVersion(candidate) },
-                        prereleaseEnabled = !state.refreshing,
-                    )
+                items(filteredCandidates, key = { it.packageName }) { candidate ->
+                    Box(modifier = Modifier.animateItem()) {
+                        UpdateCard(
+                            candidate = candidate,
+                            download = state.downloads[viewModel.taskId(candidate)],
+                            onDownload = { viewModel.download(candidate) },
+                            onPause = { viewModel.pauseDownload(viewModel.taskId(candidate)) },
+                            onResume = { viewModel.resumeDownload(viewModel.taskId(candidate)) },
+                            onCancel = { viewModel.cancelDownload(viewModel.taskId(candidate)) },
+                            onInstall = { viewModel.recheckDownloaded(viewModel.taskId(candidate)) },
+                            onDetail = { onOpenDetail(candidate.repoFullName, if (candidate.trackOnly) "" else candidate.packageName) },
+                            onRepo = { onOpenRepo(candidate.repoFullName) },
+                            onUnbind = { viewModel.unbind(candidate) },
+                            onTogglePrerelease = { viewModel.togglePrerelease(candidate) },
+                            onSkip = { viewModel.skipCurrentVersion(candidate) },
+                            onUnskip = { viewModel.unskipVersion(candidate) },
+                            onShowNotes = { notesCandidate = candidate },
+                            prereleaseEnabled = !state.refreshing,
+                        )
+                    }
+                }
+                if (state.candidates.isNotEmpty() && filteredCandidates.isEmpty()) {
+                    item(key = "no-match") {
+                        GlassCard {
+                            Text(
+                                "没有符合当前筛选条件的应用",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -311,6 +382,53 @@ fun HomeRoute(
                 onOpenDetail(repo, pkg)
             },
         )
+    }
+    val nc = notesCandidate
+    if (nc != null) {
+        val canDownload = nc.asset != null &&
+            (nc.status == UpdateStatus.UPDATE_AVAILABLE || nc.status == UpdateStatus.PRERELEASE_AVAILABLE)
+        ReleaseNotesSheet(
+            appLabel = nc.appLabel,
+            repoFullName = nc.repoFullName,
+            versionLine = "${nc.installedVersionName.ifBlank { "未安装" }} → ${nc.targetVersionName ?: nc.releaseTag ?: "—"}",
+            metaLine = buildList {
+                nc.releasePublishedAt?.let { add(formatIsoDate(it)) }
+                nc.asset?.let { add("${it.name} · ${formatBytes(it.size)}") }
+            }.joinToString(" · "),
+            badgeText = if (nc.releasePrerelease) "预发布版本" else "稳定版本",
+            badgeColor = if (nc.releasePrerelease) Color(0xFFD97706) else Color(0xFF16A34A),
+            markdown = nc.releaseBody.ifBlank { "（该版本没有填写更新日志）" },
+            onDismiss = { notesCandidate = null },
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (canDownload) {
+                    GlassButton(
+                        text = if (nc.status == UpdateStatus.PRERELEASE_AVAILABLE) "下载预发布版" else "下载更新",
+                        onClick = {
+                            viewModel.download(nc)
+                            notesCandidate = null
+                        },
+                    )
+                }
+                GlassTextButton("版本详情", {
+                    notesCandidate = null
+                    onOpenDetail(nc.repoFullName, if (nc.trackOnly) "" else nc.packageName)
+                })
+                GlassTextButton("仓库", {
+                    notesCandidate = null
+                    onOpenRepo(nc.repoFullName)
+                })
+            }
+            if (nc.status == UpdateStatus.UPDATE_AVAILABLE || nc.status == UpdateStatus.PRERELEASE_AVAILABLE) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    GlassTextButton("跳过此版本", {
+                        notesCandidate = null
+                        viewModel.skipCurrentVersion(nc)
+                    })
+                    GlassTextButton("关闭", { notesCandidate = null })
+                }
+            }
+        }
     }
 }
 
@@ -544,7 +662,11 @@ private fun SummaryCard(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = if (state.refreshing) "正在拉取 Release 与校验版本…" else "已绑定 ${state.bindings.size} 个应用，支持稳定版 / 预发布版 / 历史版本",
+                    text = if (state.refreshing) {
+                        state.refreshProgress ?: "正在拉取 Release 与校验版本…"
+                    } else {
+                        "上次检查：${formatCheckTime(state.lastCheckAt)} · 已绑定 ${state.bindings.size} 个应用"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -554,6 +676,10 @@ private fun SummaryCard(
                 onClick = onRefresh,
                 enabled = !state.refreshing,
             )
+        }
+        if (state.refreshing) {
+            Spacer(Modifier.height(8.dp))
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -583,6 +709,7 @@ private fun UpdateCard(
     onTogglePrerelease: () -> Unit,
     onSkip: () -> Unit,
     onUnskip: () -> Unit,
+    onShowNotes: () -> Unit,
     prereleaseEnabled: Boolean,
 ) {
     if (candidate.trackOnly) {
@@ -592,6 +719,7 @@ private fun UpdateCard(
             onRepo = onRepo,
             onUnbind = onUnbind,
             onTogglePrerelease = onTogglePrerelease,
+            onShowNotes = onShowNotes,
             prereleaseEnabled = prereleaseEnabled,
         )
         return
@@ -681,10 +809,14 @@ private fun UpdateCard(
         }
 
         Spacer(Modifier.height(2.dp))
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
+            if (candidate.releaseBody.isNotBlank()) {
+                GlassTextButton("更新内容", onShowNotes)
+            }
             GlassTextButton("版本详情", onDetail)
             GlassTextButton("仓库", onRepo)
             GlassTextButton("解绑", onUnbind)
@@ -726,6 +858,7 @@ private fun TrackOnlyCard(
     onRepo: () -> Unit,
     onUnbind: () -> Unit,
     onTogglePrerelease: () -> Unit,
+    onShowNotes: () -> Unit,
     prereleaseEnabled: Boolean,
 ) {
     GlassCard {
@@ -784,7 +917,13 @@ private fun TrackOnlyCard(
             )
         }
         Spacer(Modifier.height(4.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
+        ) {
+            if (candidate.releaseBody.isNotBlank()) {
+                GlassTextButton("更新内容", onShowNotes)
+            }
             GlassTextButton("版本详情", onDetail)
             GlassTextButton("仓库", onRepo)
             GlassTextButton("取消关注", onUnbind)
@@ -1171,4 +1310,166 @@ private fun statusLabel(status: UpdateStatus): Pair<String, Color> = when (statu
     UpdateStatus.UNKNOWN -> "待确认" to Color(0xFF6B7280)
     UpdateStatus.SKIPPED -> "已跳过" to Color(0xFF6B7280)
     UpdateStatus.TRACK_ONLY -> "仅关注" to Color(0xFF7C3AED)
+}
+
+private fun formatCheckTime(timestamp: Long): String =
+    if (timestamp <= 0L) "尚未检查"
+    else SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(timestamp))
+
+@Composable
+private fun RecommendSection(
+    state: HomeUiState,
+    onOpenRepo: (String) -> Unit,
+    onNext: () -> Unit,
+) {
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "为你推荐",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    "热门 Android 开源项目 · 点击查看仓库与 Releases",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            GlassTextButton(
+                text = if (state.recLoading) "加载中…" else "换一批",
+                onClick = onNext,
+                enabled = !state.recLoading,
+            )
+        }
+        if (state.recLoading && state.recommendations.isEmpty()) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+        }
+        if (state.recommendations.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                items(state.recommendations, key = { it.fullName }) { repo ->
+                    RecommendCard(repo = repo, onClick = { onOpenRepo(repo.fullName) })
+                }
+            }
+        }
+        val recError = state.recError
+        if (!recError.isNullOrBlank() && state.recommendations.isEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "推荐加载失败：$recError",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RecommendCard(repo: RepoSummary, onClick: () -> Unit) {
+    GlassCard(
+        onClick = onClick,
+        modifier = Modifier.width(238.dp),
+        contentPadding = PaddingValues(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    repo.name.trim().take(1).ifBlank { "G" }.uppercase(),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    repo.fullName,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "★ ${repo.stargazersCount} · ${repo.language ?: "未知语言"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+        val desc = repo.description
+        if (!desc.isNullOrBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                desc,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (repo.topics.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                repo.topics.take(2).forEach { topic -> GlassPill(topic, MaterialTheme.colorScheme.primary) }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HomeFiltersBar(state: HomeUiState, viewModel: HomeViewModel) {
+    GlassCard(contentPadding = PaddingValues(14.dp)) {
+        GlassTextField(
+            value = state.searchQuery,
+            onValueChange = viewModel::setSearchQuery,
+            placeholder = "搜索应用名 / 包名 / 仓库",
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            HomeFilter.entries.forEach { filter ->
+                val count = when (filter) {
+                    HomeFilter.ALL -> state.candidates.size
+                    HomeFilter.UPDATABLE -> state.candidates.count { it.status == UpdateStatus.UPDATE_AVAILABLE || it.status == UpdateStatus.PRERELEASE_AVAILABLE }
+                    HomeFilter.SKIPPED -> state.candidates.count { it.status == UpdateStatus.SKIPPED }
+                    HomeFilter.TRACK_ONLY -> state.candidates.count { it.trackOnly }
+                    HomeFilter.OTHER -> state.candidates.count {
+                        it.status != UpdateStatus.UPDATE_AVAILABLE && it.status != UpdateStatus.PRERELEASE_AVAILABLE &&
+                            it.status != UpdateStatus.SKIPPED && !it.trackOnly
+                    }
+                }
+                GlassButton(
+                    text = "${filter.label} $count",
+                    onClick = { viewModel.setHomeFilter(filter) },
+                    primary = state.homeFilter == filter,
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "当前显示 ${state.candidates.size} 个应用" + if (state.refreshing) " · 后台刷新中…" else "",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            if (state.pendingCount > 0) {
+                GlassTextButton("全部下载", viewModel::downloadAllUpdatable)
+            }
+        }
+    }
 }

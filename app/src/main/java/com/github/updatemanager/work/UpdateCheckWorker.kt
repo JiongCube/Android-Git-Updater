@@ -149,7 +149,20 @@ class BackgroundUpdateChecker(private val graph: AppGraph) {
             "发现 ${lines.size} 个可更新应用" + if (lines.isNotEmpty()) "：" + lines.joinToString("；") else "",
         )
         HomeWidgetTrigger.notifySummary(lines.size, bindings.size)
-        if (lines.isNotEmpty()) notifyUpdates(lines)
+        runCatching { graph.settingsStore.setLastCheckAt(System.currentTimeMillis()) }
+        if (lines.isNotEmpty()) {
+            val quietEnabled = runCatching { graph.settingsStore.quietHoursEnabled.first() }.getOrDefault(false)
+            val quietStart = runCatching { graph.settingsStore.quietStartHour.first() }.getOrDefault(22)
+            val quietEnd = runCatching { graph.settingsStore.quietEndHour.first() }.getOrDefault(8)
+            val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+            val quietNow = quietEnabled && quietStart != quietEnd &&
+                (if (quietStart < quietEnd) hour in quietStart until quietEnd else hour >= quietStart || hour < quietEnd)
+            if (quietNow) {
+                AppLogger.info("Worker", "处于免打扰时段（${quietStart}–${quietEnd} 点），跳过通知", "发现 ${lines.size} 个更新")
+            } else {
+                notifyUpdates(lines)
+            }
+        }
         return lines.size
     }
 

@@ -14,6 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ReleaseCacheMetaEntity::class,
         ReleaseCacheEntryEntity::class,
         AppVersionHistoryEntity::class,
+        DownloadTaskEntity::class,
         SignatureEntity::class,
         TranslationCacheEntity::class,
         TranslationContentEntity::class,
@@ -22,7 +23,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AssetRuleEntity::class,
         SkippedVersionEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -30,6 +31,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun bindingDao(): BindingDao
     abstract fun releaseCacheDao(): ReleaseCacheDao
     abstract fun appVersionHistoryDao(): AppVersionHistoryDao
+    abstract fun downloadTaskDao(): DownloadTaskDao
     abstract fun signatureDao(): SignatureDao
     abstract fun translationDao(): TranslationDao
     abstract fun downloadDao(): DownloadDao
@@ -96,9 +98,21 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v5 → v6：新增进行中下载任务表，用于进程被杀后的任务恢复。 */
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `download_tasks` (" +
+                        "`taskId` TEXT NOT NULL, `packageName` TEXT NOT NULL, `repoFullName` TEXT NOT NULL, " +
+                        "`assetName` TEXT NOT NULL, `urlsJson` TEXT NOT NULL, `expectedSha256` TEXT, " +
+                        "`updatedAt` INTEGER NOT NULL, PRIMARY KEY(`taskId`))",
+                )
+            }
+        }
+
         fun create(context: Context): AppDatabase =
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "github_update_manager.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
     }
 }
