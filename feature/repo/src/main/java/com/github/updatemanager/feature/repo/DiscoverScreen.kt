@@ -56,7 +56,11 @@ fun DiscoverRoute(
         Column(modifier = Modifier.fillMaxSize().padding(padding).windowInsetsPadding(WindowInsets.safeDrawing)) {
             GlassTopBar(
                 title = "发现仓库",
-                subtitle = if (state.queryInput.isBlank()) "${state.mode.label} · GitHub 搜索" else "搜索：${state.queryInput.trim()}",
+                subtitle = if (state.queryInput.isBlank()) {
+                    "${state.mode.label} · ${state.category.label}"
+                } else {
+                    "搜索：${state.queryInput.trim()}" + if (state.category != DiscoverCategory.ALL) " · ${state.category.label}" else ""
+                },
                 onBack = onBack,
                 actions = {
                     GlassTextButton("刷新", viewModel::retry, enabled = !state.loading)
@@ -88,6 +92,20 @@ fun DiscoverRoute(
                     }
                     if (state.queryInput.isNotBlank()) {
                         GlassTextButton("清除搜索", viewModel::clearSearch)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    DiscoverCategory.entries.forEach { category ->
+                        GlassButton(
+                            text = category.label,
+                            onClick = { viewModel.selectCategory(category) },
+                            primary = state.category == category,
+                        )
                     }
                 }
                 Spacer(Modifier.height(6.dp))

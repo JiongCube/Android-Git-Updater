@@ -44,6 +44,7 @@ import com.github.updatemanager.core.model.RepoSummary
 import com.github.updatemanager.ui.theme.GlassButton
 import com.github.updatemanager.ui.theme.GlassCard
 import com.github.updatemanager.ui.theme.GlassPill
+import com.github.updatemanager.ui.theme.GlassTextField
 import com.github.updatemanager.ui.theme.GlassTextButton
 import com.github.updatemanager.ui.theme.GlassTopBar
 import com.github.updatemanager.ui.theme.MarkdownText
@@ -304,13 +305,58 @@ private fun ReleaseRow(release: ReleaseInfo, onClick: () -> Unit) {
 
 @Composable
 private fun ForksTab(state: RepoBrowserUiState, viewModel: RepoBrowserViewModel, openUrl: (String) -> Unit) {
+    val query = state.forkQuery.trim()
+    val forks = state.forks
+        .filter { fork ->
+            query.isBlank() || fork.fullName.contains(query, ignoreCase = true) ||
+                fork.description?.contains(query, ignoreCase = true) == true
+        }
+        .let { list ->
+            when (state.forkSort) {
+                "stars" -> list.sortedByDescending { it.stargazersCount }
+                "name" -> list.sortedBy { it.fullName.lowercase() }
+                else -> list.sortedByDescending { it.updatedAt ?: "" }
+            }
+        }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (state.forks.isEmpty()) {
-            item {
+        if (state.forks.isNotEmpty()) {
+            item(key = "fork-controls") {
+                GlassCard {
+                    GlassTextField(
+                        value = state.forkQuery,
+                        onValueChange = viewModel::setForkQuery,
+                        placeholder = "筛选 Fork：仓库名 / 描述",
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        listOf("newest" to "最新更新", "stars" to "星标最多", "name" to "名称排序").forEach { (key, label) ->
+                            GlassButton(
+                                text = label,
+                                onClick = { viewModel.setForkSort(key) },
+                                primary = state.forkSort == key,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "共 ${state.forks.size} 个 Fork · 当前显示 ${forks.size} 个",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        when {
+            state.forks.isEmpty() -> item {
                 if (!state.error.isNullOrBlank() && state.loadingTab == null) {
                     ErrorCard(state.error, viewModel::retryCurrentTab)
                 } else if (state.tab in state.loadedTabs) {
@@ -319,16 +365,20 @@ private fun ForksTab(state: RepoBrowserUiState, viewModel: RepoBrowserViewModel,
                     HintCard("正在加载 Forks…")
                 }
             }
-        } else {
-            items(state.forks, key = { it.id }) { fork ->
-                ForkRow(fork, onOpen = { openUrl(fork.htmlUrl) })
+            forks.isEmpty() -> item(key = "fork-no-match") {
+                HintCard("没有匹配「$query」的 Fork")
             }
-            if (state.hasMoreForks) {
-                item(key = "more-forks") {
-                    if (state.loadingMore) {
-                        HintCard("正在加载更多…")
-                    } else {
-                        GlassButton("加载更多 Forks", viewModel::loadMoreForks, primary = false)
+            else -> {
+                items(forks, key = { it.id }) { fork ->
+                    ForkRow(fork, onOpen = { openUrl(fork.htmlUrl) })
+                }
+                if (state.hasMoreForks) {
+                    item(key = "more-forks") {
+                        if (state.loadingMore) {
+                            HintCard("正在加载更多…")
+                        } else {
+                            GlassButton("加载更多 Forks", viewModel::loadMoreForks, primary = false)
+                        }
                     }
                 }
             }
@@ -400,31 +450,93 @@ private fun ContributorRow(rank: Int, contributor: ContributorInfo, onOpen: () -
 
 @Composable
 private fun IssuesTab(state: RepoBrowserUiState, viewModel: RepoBrowserViewModel, openUrl: (String) -> Unit) {
+    val query = state.issueQuery.trim()
+    val issues = state.issues.filter { issue ->
+        val typeOk = when (state.issueTypeFilter) {
+            "pr" -> issue.isPullRequest
+            "issue" -> !issue.isPullRequest
+            else -> true
+        }
+        val queryOk = query.isBlank() ||
+            issue.title.contains(query, ignoreCase = true) ||
+            "#${issue.number}".contains(query) ||
+            issue.user.login.contains(query, ignoreCase = true)
+        typeOk && queryOk
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (state.issues.isEmpty()) {
-            item {
+        item(key = "issue-controls") {
+            GlassCard {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    listOf("all" to "全部状态", "open" to "Open", "closed" to "已关闭").forEach { (value, label) ->
+                        GlassButton(
+                            text = label,
+                            onClick = { viewModel.selectIssueState(value) },
+                            primary = state.issueStateFilter == value,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    listOf("all" to "全部类型", "issue" to "仅 Issue", "pr" to "仅 PR").forEach { (value, label) ->
+                        GlassButton(
+                            text = label,
+                            onClick = { viewModel.setIssueTypeFilter(value) },
+                            primary = state.issueTypeFilter == value,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                GlassTextField(
+                    value = state.issueQuery,
+                    onValueChange = viewModel::setIssueQuery,
+                    placeholder = "筛选标题 / 编号 / 作者",
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "已加载 ${state.issues.size} 条 · 当前显示 ${issues.size} 条" +
+                        if (state.issueStateFilter != "all") "（服务端筛选：${state.issueStateFilter}）" else "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        when {
+            state.issues.isEmpty() -> item {
                 if (!state.error.isNullOrBlank() && state.loadingTab == null) {
                     ErrorCard(state.error, viewModel::retryCurrentTab)
-                } else if (state.tab in state.loadedTabs) {
+                } else if (state.tab in state.loadedTabs && state.loadingTab == null) {
                     HintCard("暂无 Issues / PR")
                 } else {
                     HintCard("正在加载 Issues 与 Pull Requests…")
                 }
             }
-        } else {
-            items(state.issues, key = { it.id }) { issue ->
-                IssueRow(issue, onOpen = { openUrl(issue.htmlUrl) })
+            issues.isEmpty() -> item(key = "issue-no-match") {
+                HintCard("没有匹配当前筛选条件的 Issue / PR")
             }
-            if (state.hasMoreIssues) {
-                item(key = "more-issues") {
-                    if (state.loadingMore) {
-                        HintCard("正在加载更多…")
-                    } else {
-                        GlassButton("加载更多 Issues", viewModel::loadMoreIssues, primary = false)
+            else -> {
+                items(issues, key = { it.id }) { issue ->
+                    IssueRow(issue, onOpen = { openUrl(issue.htmlUrl) })
+                }
+                if (state.hasMoreIssues) {
+                    item(key = "more-issues") {
+                        if (state.loadingMore) {
+                            HintCard("正在加载更多…")
+                        } else {
+                            GlassButton("加载更多 Issues", viewModel::loadMoreIssues, primary = false)
+                        }
                     }
                 }
             }

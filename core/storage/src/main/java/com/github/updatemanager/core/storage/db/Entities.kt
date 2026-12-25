@@ -30,12 +30,36 @@ data class AppBindingEntity(
 )
 
 @Serializable
-@Entity(tableName = "release_cache")
-data class ReleaseCacheEntity(
+@Entity(tableName = "release_cache_meta")
+data class ReleaseCacheMetaEntity(
     @PrimaryKey val repoFullName: String,
-    val releasesJson: String,
     val etag: String? = null,
     val fetchedAt: Long = 0L,
+)
+
+/** 每个 Release 单独一行存储，避免整仓 releasesJson 单行超过 CursorWindow 上限（约 2MB）导致读取失败。 */
+@Serializable
+@Entity(tableName = "release_cache_entries", primaryKeys = ["repoFullName", "position"])
+data class ReleaseCacheEntryEntity(
+    val repoFullName: String,
+    val position: Int,
+    val payload: String,
+)
+
+/** 已安装应用的版本变更记录（由检查更新/后台检查发现版本变化时写入）。 */
+@Serializable
+@Entity(tableName = "app_version_history")
+data class AppVersionHistoryEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val packageName: String = "",
+    val appLabel: String = "",
+    val repoFullName: String = "",
+    val previousVersionName: String = "",
+    val previousVersionCode: Long = 0L,
+    val newVersionName: String = "",
+    val newVersionCode: Long = 0L,
+    val changedAt: Long = 0L,
+    val source: String = "",
 )
 
 @Serializable

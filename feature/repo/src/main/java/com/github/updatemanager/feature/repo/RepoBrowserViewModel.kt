@@ -46,6 +46,11 @@ data class RepoBrowserUiState(
     val hasMoreIssues: Boolean = true,
     val isFavorite: Boolean = false,
     val loadedTabs: Set<RepoTab> = emptySet(),
+    val issueStateFilter: String = "all",
+    val issueTypeFilter: String = "all",
+    val issueQuery: String = "",
+    val forkQuery: String = "",
+    val forkSort: String = "newest",
     val error: String? = null,
     val message: String? = null,
 )
@@ -145,7 +150,7 @@ class RepoBrowserViewModel(
                         _state.update { it.copy(contributors = contributors, loadedTabs = it.loadedTabs + tab) }
                     }
                     RepoTab.ISSUES -> {
-                        val issues = github.getIssues(ref, 1)
+                        val issues = github.getIssues(ref, 1, _state.value.issueStateFilter)
                         _state.update {
                             it.copy(
                                 issues = issues,
@@ -200,7 +205,7 @@ class RepoBrowserViewModel(
             _state.update { it.copy(loadingMore = true) }
             try {
                 val nextPage = state.issuesPage + 1
-                val more = github.getIssues(ref, nextPage)
+                val more = github.getIssues(ref, nextPage, _state.value.issueStateFilter)
                 _state.update {
                     it.copy(
                         issues = it.issues + more,
@@ -216,6 +221,29 @@ class RepoBrowserViewModel(
             }
         }
     }
+
+    fun selectIssueState(state: String) {
+        if (state == _state.value.issueStateFilter) return
+        _state.update {
+            it.copy(
+                issueStateFilter = state,
+                issues = emptyList(),
+                issuesPage = 0,
+                hasMoreIssues = true,
+                loadedTabs = it.loadedTabs - RepoTab.ISSUES,
+                error = null,
+            )
+        }
+        loadTab(RepoTab.ISSUES, force = true)
+    }
+
+    fun setIssueTypeFilter(type: String) = _state.update { it.copy(issueTypeFilter = type) }
+
+    fun setIssueQuery(query: String) = _state.update { it.copy(issueQuery = query) }
+
+    fun setForkQuery(query: String) = _state.update { it.copy(forkQuery = query) }
+
+    fun setForkSort(sort: String) = _state.update { it.copy(forkSort = sort) }
 
     fun dismissMessage() = _state.update { it.copy(message = null) }
 

@@ -27,6 +27,7 @@ import com.github.updatemanager.core.model.SignatureVerdict
 import com.github.updatemanager.core.model.UpdateCandidate
 import com.github.updatemanager.core.model.UpdateStatus
 import com.github.updatemanager.core.network.GithubRepository
+import com.github.updatemanager.core.storage.AppVersionHistoryRepository
 import com.github.updatemanager.core.storage.AssetRuleRepository
 import com.github.updatemanager.core.storage.SignatureRepository
 import com.github.updatemanager.core.storage.SkippedVersionRepository
@@ -57,6 +58,23 @@ data class InstallPrompt(
     val message: String,
 )
 
+/** 「单独检测某一仓库」的结果：仅查询该仓库 Releases，不要求绑定应用、也不写入关注列表。 */
+data class RepoQuickCheckResult(
+    val repoFullName: String,
+    val description: String = "",
+    val stars: Int = 0,
+    val forks: Int = 0,
+    val releaseCount: Int = 0,
+    val latestTag: String = "",
+    val latestTitle: String = "",
+    val latestPublishedAt: String? = null,
+    val latestPrerelease: Boolean = false,
+    val assetName: String? = null,
+    val assetSize: Long = 0L,
+    val boundPackageName: String = "",
+    val boundSummary: String? = null,
+)
+
 data class HomeUiState(
     val loading: Boolean = false,
     val refreshing: Boolean = false,
@@ -75,6 +93,11 @@ data class HomeUiState(
     val repoSuggestions: List<RepoSummary> = emptyList(),
     val suggestingRepos: Boolean = false,
     val installPrompt: InstallPrompt? = null,
+    val quickCheckOpen: Boolean = false,
+    val quickCheckInput: String = "",
+    val quickCheckLoading: Boolean = false,
+    val quickCheckError: String? = null,
+    val quickCheckResult: RepoQuickCheckResult? = null,
 ) {
     val pendingCount: Int
         get() = candidates.count {
@@ -91,6 +114,7 @@ class HomeViewModel(
     private val signatureRepo: SignatureRepository,
     private val assetRuleRepo: AssetRuleRepository,
     private val skippedRepo: SkippedVersionRepository,
+    private val versionHistoryRepo: AppVersionHistoryRepository,
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(HomeUiState())
@@ -145,6 +169,7 @@ class HomeViewModel(
                     val trackOnly = isTrackOnlyBinding(binding)
                     val installedApp = if (trackOnly) null else installedByPkg[binding.packageName]
                     if (installedApp != null) {
+                        recordVersionChangeIfAny(binding, installedApp, ref.fullName, "check")
                         watchRepo.refreshBindingSnapshot(installedApp)
                         if (!installedApp.signerSha256.isNullOrBlank()) {
                             signatureRepo.verify(installedApp.packageName, installedApp.signerSha256, "installed")
@@ -231,6 +256,36 @@ class HomeViewModel(
         }
     }
 
+    /** 检测绑定记录中的应用版本是否发生变化（例如用户通过外部安装器升级/降级），写入版本变更历史。 */
+    private suspend fun recordVersionChangeIfAny(
+        binding: AppBinding,
+        installed: InstalledApp,
+        repoFullName: String,
+        source: String,
+    ) {
+        val prevCode = binding.installedVersionCode
+        val prevName = binding.installedVersionName
+        if (prevCode <= 0L) return
+        if (prevCode == installed.versionCode && (prevName.isBlank() || prevName == installed.versionName)) return
+        runCatching {
+            versionHistoryRepo.record(
+                packageName = installed.packageName,
+                appLabel = installed.label,
+                repoFullName = repoFullName,
+                previousVersionName = prevName,
+                previousVersionCode = prevCode,
+                newVersionName = installed.versionName,
+                newVersionCode = installed.versionCode,
+                source = source,
+            )
+        }.onFailure { AppLogger.warn("History", "记录版本变更失败", it.message) }
+        AppLogger.info(
+            "History",
+            "检测到应用版本变化：${installed.label}",
+            "$prevName($prevCode) → ${installed.versionName}(${installed.versionCode})，来源=$source",
+        )
+    }
+
     /** 构造「仅关注仓库」卡片：取最新可展示的 Release，按 Asset 规则挑选可下载附件（仅用于展示/跳转详情）。 */
     private fun buildTrackOnlyCandidate(
         binding: AppBinding,
@@ -269,6 +324,108 @@ class HomeViewModel(
             },
         )
     }
+
+    // region 单独检测仓库
+
+    fun openQuickCheck() = _state.update {
+        it.copy(
+            quickCheckOpen = true,
+            quickCheckInput = "",
+            quickCheckLoading = false,
+            quickCheckError = null,
+            quickCheckResult = null,
+        )
+    }
+
+    fun closeQuickCheck() = _state.update {
+        it.copy(quickCheckOpen = false, quickCheckLoading = false, quickCheckError = null, quickCheckResult = null)
+    }
+
+    fun setQuickCheckInput(value: String) = _state.update { it.copy(quickCheckInput = value, quickCheckError = null) }
+
+    /** 只检测输入仓库：拉取仓库信息 + 强制刷新 Releases，匹配 APK 附件，并在已绑定时对比本机版本；不会新增关注。 */
+    fun runQuickCheck() {
+        if (_state.value.quickCheckLoading) return
+        val ref = RepoRefParser.parse(_state.value.quickCheckInput)
+        if (ref == null) {
+            _state.update { it.copy(quickCheckError = "地址无法识别，请输入 owner/repo、@owner/repo 或完整 GitHub 链接") }
+            return
+        }
+        viewModelScope.launch {
+            _state.update { it.copy(quickCheckLoading = true, quickCheckError = null, quickCheckResult = null) }
+            try {
+                val repoInfo = runCatching { github.getRepo(ref) }.getOrNull()
+                val releases = github.getReleases(ref, forceRefresh = true)
+                val rules = assetRuleRepo.rules()
+                val visible = releases.filter { !it.draft }
+                val target = visible.maxByOrNull { it.publishedAt ?: it.createdAt ?: "" }
+                val asset = target?.let { AssetMatcher.select(it, ref.fullName, null, rules) }
+                val bindings = watchRepo.observeBindings().first()
+                val binding = bindings.firstOrNull { it.repoFullName == ref.fullName && !isTrackOnlyBinding(it) }
+                var boundPackage = ""
+                var boundSummary: String? = null
+                if (binding != null) {
+                    boundPackage = binding.packageName
+                    val installed = scanner.find(binding.packageName)
+                    if (installed != null) {
+                        val includePre = watchRepo.findWatch(ref.fullName)?.includePrerelease ?: false
+                        val resolved = UpdateResolver.resolve(installed, ref, releases, includePre, rules)
+                        boundSummary = "已绑定「${installed.label}」（本机 ${installed.versionName} / ${installed.versionCode}）：" + when (resolved.status) {
+                            UpdateStatus.UPDATE_AVAILABLE, UpdateStatus.PRERELEASE_AVAILABLE ->
+                                "可更新至 ${resolved.targetVersionName ?: resolved.releaseTag ?: "新版本"}" +
+                                    (resolved.asset?.let { "（${it.name}）" } ?: "")
+                            UpdateStatus.UP_TO_DATE -> "已是最新"
+                            UpdateStatus.NO_ASSET -> "最新版本没有匹配到可下载的 APK 附件"
+                            else -> resolved.message ?: resolved.status.name
+                        }
+                    } else {
+                        boundSummary = "已绑定应用 ${binding.appLabel.ifBlank { binding.packageName }}，但本机未安装"
+                    }
+                } else if (bindings.any { it.repoFullName == ref.fullName }) {
+                    boundSummary = "该仓库当前为「仅关注」状态（未绑定本机应用）"
+                }
+                val result = RepoQuickCheckResult(
+                    repoFullName = ref.fullName,
+                    description = repoInfo?.description.orEmpty(),
+                    stars = repoInfo?.stargazersCount ?: 0,
+                    forks = repoInfo?.forksCount ?: 0,
+                    releaseCount = visible.size,
+                    latestTag = target?.tagName.orEmpty(),
+                    latestTitle = target?.displayTitle.orEmpty(),
+                    latestPublishedAt = target?.let { it.publishedAt ?: it.createdAt },
+                    latestPrerelease = target?.prerelease == true,
+                    assetName = asset?.name,
+                    assetSize = asset?.size ?: 0L,
+                    boundPackageName = boundPackage,
+                    boundSummary = boundSummary,
+                )
+                AppLogger.info(
+                    "Home",
+                    "单独检测仓库完成：${ref.fullName}",
+                    "共 ${visible.size} 个版本，最新=${target?.tagName ?: "-"}，附件=${asset?.name ?: "无"}",
+                )
+                _state.update { it.copy(quickCheckLoading = false, quickCheckResult = result) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLogger.warn("Home", "单独检测仓库失败：${ref.fullName}", e.message)
+                _state.update { it.copy(quickCheckLoading = false, quickCheckError = e.message ?: "检测失败") }
+            }
+        }
+    }
+
+    /** 将当前检测的仓库加入「仅关注」。 */
+    fun watchQuickCheckRepo() {
+        val ref = RepoRefParser.parse(_state.value.quickCheckInput) ?: return
+        viewModelScope.launch {
+            watchRepo.bindTrackOnly(ref, includePrerelease = false)
+            AppLogger.info("Home", "单独检测后关注仓库", ref.fullName)
+            _state.update { it.copy(quickCheckOpen = false, quickCheckResult = null, message = "已关注仓库 ${ref.fullName}") }
+            refresh(forceRefresh = false)
+        }
+    }
+
+    // endregion
 
     // region 绑定流程
 

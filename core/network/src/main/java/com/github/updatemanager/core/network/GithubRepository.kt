@@ -42,7 +42,7 @@ interface GithubRepository {
     suspend fun getReadme(ref: RepoRef): ReadmeInfo
     suspend fun getForks(ref: RepoRef, page: Int = 1): List<ForkInfo>
     suspend fun getContributors(ref: RepoRef): List<ContributorInfo>
-    suspend fun getIssues(ref: RepoRef, page: Int = 1): List<IssueInfo>
+    suspend fun getIssues(ref: RepoRef, page: Int = 1, state: String = "all"): List<IssueInfo>
     suspend fun getCurrentUser(): GitHubUser
     /** 通过 GitHub Search API 搜索仓库（用于「已装应用反查仓库」与「发现仓库」）。 */
     suspend fun searchRepositories(
@@ -69,7 +69,7 @@ class DefaultGithubRepository(
         request("/repos/${ref.owner}/${ref.name}") { api.getRepo(it) }
 
     override suspend fun getReleases(ref: RepoRef, forceRefresh: Boolean): List<ReleaseInfo> {
-        val cached = cacheStore?.getCachedReleases(ref.fullName)
+        val cached = runCatching { cacheStore?.getCachedReleases(ref.fullName) }.getOrNull()
         if (!forceRefresh && cached != null && clock() - cached.fetchedAt < CACHE_TTL_MS) {
             AppLogger.debug("Github", "使用本地 Release 缓存（TTL 内）", "${ref.fullName}，${cached.releases.size} 条")
             return cached.releases
@@ -89,7 +89,8 @@ class DefaultGithubRepository(
                     if (next.items.size < PAGE_SIZE) break
                     page++
                 }
-                cacheStore?.putCachedReleases(ref.fullName, first.etag, all)
+                runCatching { cacheStore?.putCachedReleases(ref.fullName, first.etag, all) }
+                    .onFailure { AppLogger.warn("Github", "写入 Release 缓存失败", "${ref.fullName}：${it.message}") }
                 AppLogger.info("Github", "拉取 Releases 成功", "${ref.fullName}，共 ${all.size} 条")
                 all
             }
@@ -132,8 +133,10 @@ class DefaultGithubRepository(
     override suspend fun getContributors(ref: RepoRef): List<ContributorInfo> =
         request("/repos/${ref.owner}/${ref.name}/contributors?per_page=50") { api.listContributors(it) }
 
-    override suspend fun getIssues(ref: RepoRef, page: Int): List<IssueInfo> =
-        request("/repos/${ref.owner}/${ref.name}/issues?state=all&per_page=30&page=$page") { api.listIssues(it) }
+    override suspend fun getIssues(ref: RepoRef, page: Int, state: String): List<IssueInfo> {
+        val safeState = state.takeIf { it in setOf("all", "open", "closed") } ?: "all"
+        return request("/repos/${ref.owner}/${ref.name}/issues?state=$safeState&per_page=30&page=$page") { api.listIssues(it) }
+    }
 
     override suspend fun getCurrentUser(): GitHubUser = request("/user") { api.getCurrentUser(it) }
 

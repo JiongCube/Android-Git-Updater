@@ -63,22 +63,37 @@ interface BindingDao {
 
 @Dao
 interface ReleaseCacheDao {
-    @Query("SELECT * FROM release_cache WHERE repoFullName = :repo")
-    suspend fun find(repo: String): ReleaseCacheEntity?
+    @Query("SELECT * FROM release_cache_meta WHERE repoFullName = :repo")
+    suspend fun findMeta(repo: String): ReleaseCacheMetaEntity?
+
+    @Query("SELECT * FROM release_cache_entries WHERE repoFullName = :repo ORDER BY position ASC")
+    suspend fun entries(repo: String): List<ReleaseCacheEntryEntity>
 
     @Upsert
-    suspend fun upsert(entity: ReleaseCacheEntity)
+    suspend fun upsertMeta(entity: ReleaseCacheMetaEntity)
 
-    @Query("DELETE FROM release_cache")
-    suspend fun clear()
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEntries(entries: List<ReleaseCacheEntryEntity>)
 
-    @Query("SELECT * FROM release_cache")
-    suspend fun getAll(): List<ReleaseCacheEntity>
+    @Query("DELETE FROM release_cache_entries WHERE repoFullName = :repo")
+    suspend fun deleteEntries(repo: String)
 
-    @Query("SELECT COUNT(*) FROM release_cache")
+    @Query("DELETE FROM release_cache_meta WHERE repoFullName = :repo")
+    suspend fun deleteMeta(repo: String)
+
+    @Query("DELETE FROM release_cache_entries")
+    suspend fun clearEntries()
+
+    @Query("DELETE FROM release_cache_meta")
+    suspend fun clearMeta()
+
+    @Query("SELECT COUNT(*) FROM release_cache_meta")
     suspend fun count(): Int
 
-    @Query("SELECT COALESCE(SUM(LENGTH(CAST(releasesJson AS BLOB))), 0) FROM release_cache")
+    @Query("SELECT COUNT(*) FROM release_cache_entries")
+    suspend fun entryCount(): Int
+
+    @Query("SELECT COALESCE(SUM(LENGTH(CAST(payload AS BLOB))), 0) FROM release_cache_entries")
     suspend fun sizeBytes(): Long
 }
 
@@ -210,5 +225,23 @@ interface SkippedDao {
     suspend fun deleteByRepo(repoFullName: String)
 
     @Query("DELETE FROM skipped_versions")
+    suspend fun clear()
+}
+
+@Dao
+interface AppVersionHistoryDao {
+    @Query("SELECT * FROM app_version_history ORDER BY changedAt DESC, id DESC")
+    fun observeAll(): Flow<List<AppVersionHistoryEntity>>
+
+    @Query("SELECT * FROM app_version_history ORDER BY changedAt DESC, id DESC LIMIT :limit")
+    suspend fun recent(limit: Int): List<AppVersionHistoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(entity: AppVersionHistoryEntity): Long
+
+    @Query("SELECT COUNT(*) FROM app_version_history")
+    suspend fun count(): Int
+
+    @Query("DELETE FROM app_version_history")
     suspend fun clear()
 }

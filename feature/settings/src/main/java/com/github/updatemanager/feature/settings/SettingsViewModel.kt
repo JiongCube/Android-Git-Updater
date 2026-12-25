@@ -63,6 +63,7 @@ data class SettingsUiState(
     val includePrereleaseDefault: Boolean = false,
     val backgroundCheckEnabled: Boolean = true,
     val autoCheckHours: Int = 6,
+    val shizukuEnabled: Boolean = false,
     val offlinePluginInstalled: Boolean = false,
     val offlinePluginLabel: String = "",
     val offlinePluginVersion: String = "",
@@ -86,6 +87,7 @@ data class SettingsUiState(
     val downloadHistoryCount: Int = 0,
     val signatureCount: Int = 0,
     val skippedCount: Int = 0,
+    val versionHistoryCount: Int = 0,
     val downloadFiles: List<CachedDownloadFile> = emptyList(),
     val logs: List<LogEntry> = emptyList(),
     val logFileBytes: Long = 0L,
@@ -179,6 +181,11 @@ class SettingsViewModel(
         viewModelScope.launch {
             settingsStore.autoCheckHours.collect { hours ->
                 _state.update { it.copy(autoCheckHours = hours) }
+            }
+        }
+        viewModelScope.launch {
+            settingsStore.shizukuInstallEnabled.collect { enabled ->
+                _state.update { it.copy(shizukuEnabled = enabled) }
             }
         }
         viewModelScope.launch {
@@ -317,6 +324,17 @@ class SettingsViewModel(
     fun setIncludePrereleaseDefault(enabled: Boolean) {
         viewModelScope.launch {
             settingsStore.setIncludePrereleaseDefault(enabled)
+        }
+    }
+
+    fun setShizukuInstallEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setShizukuInstallEnabled(enabled)
+            AppLogger.info(
+                "Settings",
+                if (enabled) "已开启 Shizuku 静默安装" else "已关闭 Shizuku 静默安装",
+                if (enabled) "安装时会先尝试 Shizuku，不可用或失败自动回退系统安装器" else "仅使用系统安装器",
+            )
         }
     }
 
@@ -747,6 +765,7 @@ class SettingsViewModel(
             val history = runCatching { db.downloadDao().count() }.getOrDefault(0)
             val signatures = runCatching { db.signatureDao().count() }.getOrDefault(0)
             val skippedCount = runCatching { db.skippedDao().getAll().size }.getOrDefault(0)
+            val versionHistory = runCatching { db.appVersionHistoryDao().count() }.getOrDefault(0)
             val files = runCatching { downloadManager.listCachedFiles() }.getOrDefault(emptyList())
             val logBytes = runCatching { logStore.fileBytes() }.getOrDefault(0L)
             _state.update {
@@ -758,6 +777,7 @@ class SettingsViewModel(
                     downloadHistoryCount = history,
                     signatureCount = signatures,
                     skippedCount = skippedCount,
+                    versionHistoryCount = versionHistory,
                     downloadFiles = files,
                     logFileBytes = logBytes,
                 )

@@ -65,6 +65,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.github.updatemanager.core.download.ShizukuState
+import com.github.updatemanager.core.download.ShizukuSupport
 import com.github.updatemanager.core.model.DownloadStatus
 import com.github.updatemanager.core.model.LogEntry
 import com.github.updatemanager.core.model.LogLevel
@@ -91,6 +93,7 @@ fun SettingsRoute(
     viewModel: SettingsViewModel,
     onBack: () -> Unit,
     onOpenSelfRepo: (String) -> Unit = {},
+    onOpenAppHistory: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -98,6 +101,7 @@ fun SettingsRoute(
     var notificationsGranted by remember { mutableStateOf(hasNotificationPermission(context)) }
     var canInstallPackages by remember { mutableStateOf(context.packageManager.canRequestPackageInstalls()) }
     var canReadApps by remember { mutableStateOf(canReadInstalledApps(context)) }
+    var shizukuState by remember { mutableStateOf(ShizukuSupport.state()) }
     var notificationDeniedOnce by remember { mutableStateOf(false) }
     var showTranslationCache by remember { mutableStateOf(false) }
     var showDownloadFiles by remember { mutableStateOf(false) }
@@ -118,10 +122,17 @@ fun SettingsRoute(
                 notificationsGranted = hasNotificationPermission(context)
                 canInstallPackages = context.packageManager.canRequestPackageInstalls()
                 canReadApps = canReadInstalledApps(context)
+                shizukuState = ShizukuSupport.state()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    DisposableEffect(Unit) {
+        val listener = ShizukuSupport.addPermissionListener { granted ->
+            shizukuState = if (granted) ShizukuState.READY else ShizukuState.PERMISSION_DENIED
+        }
+        onDispose { runCatching { listener?.close() } }
     }
     val requestNotifications: () -> Unit = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationDeniedOnce) {
@@ -229,6 +240,17 @@ fun SettingsRoute(
                         onOpenAppDetails = openAppDetails,
                     )
                 }
+                item(key = "shizuku") {
+                    ShizukuSection(
+                        state = state,
+                        viewModel = viewModel,
+                        shizukuState = shizukuState,
+                        onRequestPermission = {
+                            ShizukuSupport.requestPermission()
+                            shizukuState = ShizukuSupport.state()
+                        },
+                    )
+                }
                 item(key = "mirror") { MirrorSection(state, viewModel) }
                 item(key = "rules") {
                     RulesSection(
@@ -258,6 +280,12 @@ fun SettingsRoute(
                         viewModel = viewModel,
                         onShowTranslations = { showTranslationCache = true },
                         onShowFiles = { showDownloadFiles = true },
+                    )
+                }
+                item(key = "app_history") {
+                    VersionHistoryShortcut(
+                        count = state.versionHistoryCount,
+                        onOpen = onOpenAppHistory,
                     )
                 }
                 item(key = "logs") {
@@ -1326,6 +1354,75 @@ private fun logColor(level: LogLevel): Color = when (level) {
 private fun hasNotificationPermission(context: Context): Boolean {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
     return context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+}
+
+@Composable
+private fun VersionHistoryShortcut(count: Int, onOpen: () -> Unit) {
+    GlassCard {
+        SectionTitle("已装应用版本变更", "检查更新 / 后台检查发现本机应用版本发生变化时自动记录旧版本 → 新版本")
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    if (count > 0) "已记录 $count 条版本变更" else "暂无版本变更记录",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    "在应用被系统 / 其他商店升级或降级后，下次检查即可在历史中看到前后版本与来源仓库",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            GlassButton("查看历史", onOpen, primary = false)
+        }
+    }
+}
+
+@Composable
+private fun ShizukuSection(
+    state: SettingsUiState,
+    viewModel: SettingsViewModel,
+    shizukuState: ShizukuState,
+    onRequestPermission: () -> Unit,
+) {
+    GlassCard {
+        SectionTitle("Shizuku 静默安装（实验性）", "开启后安装 APK 先尝试通过 Shizuku 以 shell 身份执行 pm install，无需逐次点系统安装器；不可用或失败自动回退系统安装器")
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Shizuku 状态", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    when (shizukuState) {
+                        ShizukuState.READY -> "已就绪：已获得 Shizuku 授权，可执行静默安装"
+                        ShizukuState.PERMISSION_DENIED -> "服务可用但尚未授权：点击右侧按钮并在 Shizuku 弹窗中允许"
+                        ShizukuState.UNAVAILABLE -> "未检测到 Shizuku：请先安装 Shizuku 应用并通过无线调试 / ADB 启动服务"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            when (shizukuState) {
+                ShizukuState.READY -> GlassPill("已授权", Color(0xFF16A34A))
+                ShizukuState.PERMISSION_DENIED -> GlassButton("请求授权", onRequestPermission, primary = false)
+                ShizukuState.UNAVAILABLE -> GlassPill("未安装", Color(0xFF6B7280))
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        SettingSwitchRow(
+            title = "启用 Shizuku 静默安装",
+            subtitle = "仅影响安装方式：签名 / 包名 / 版本校验逻辑保持不变；Shizuku 不可用时自动回退系统安装器",
+            checked = state.shizukuEnabled,
+            onCheckedChange = viewModel::setShizukuInstallEnabled,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "安装前仍会校验包名、签名指纹与 versionCode；静默安装允许同签名降级（pm install -r -d），回退安装仍遵守系统的降级限制。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }
 
 @Composable
