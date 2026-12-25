@@ -11,6 +11,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +29,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 data class DownloadRequest(
     val taskId: String,
@@ -55,6 +59,15 @@ class DownloadManager(
     /** 自定义下载目录（SAF 树 URI 字符串）；为 null 时保存到应用专属目录。 */
     @Volatile
     var exportDirectoryUri: String? = null
+
+    /** 下载完成回调（参数：请求、最终文件）；由 AppGraph 注册用于写入下载历史，便于旧版回滚。 */
+    @Volatile
+    var onCompleted: ((DownloadRequest, File) -> Unit)? = null
+
+    /** 专门用于多镜像并发探测的客户端：单次探测总超时 6 秒，避免慢镜像拖住选路。 */
+    private val probeClient: OkHttpClient by lazy {
+        client.newBuilder().callTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS).build()
+    }
 
     private val _tasks = MutableStateFlow<Map<String, DownloadProgress>>(emptyMap())
     val tasks: StateFlow<Map<String, DownloadProgress>> = _tasks.asStateFlow()
@@ -159,7 +172,8 @@ class DownloadManager(
         val taskId = request.taskId
         if (resumeFromScratch) partFile(request).delete()
         var lastError: String? = null
-        for (url in request.urls) {
+        val orderedUrls = if (request.urls.size > 1) orderByRaceSpeed(request.urls) else request.urls
+        for (url in orderedUrls) {
             currentCoroutineContext().ensureActive()
             try {
                 update(taskId) { it.copy(status = DownloadStatus.RUNNING, error = null) }
@@ -170,6 +184,8 @@ class DownloadManager(
                 val exportedPath = exportToUserDirectory(request.assetName, file)
                 AppLogger.info("Download", "下载完成：${request.assetName}", "大小=${file.length()}B, 保存位置=$exportedPath")
                 _completed.update { it + (taskId to file.absolutePath) }
+                runCatching { onCompleted?.invoke(request, file) }
+                    .onFailure { AppLogger.warn("Download", "下载完成回调失败", it.message) }
                 update(taskId) {
                     it.copy(
                         status = DownloadStatus.COMPLETED,
@@ -205,6 +221,52 @@ class DownloadManager(
             )
         }
     }
+
+    /**
+     * 多镜像并发竞速选路：对所有候选地址同时发起 `Range: bytes=0-0` 轻量探测，
+     * 按首包耗时从快到慢重排；失败地址排到末尾，全部失败时保持原顺序。
+     * 之后下载仍按该顺序单路进行，失败继续自动降级到下一个地址。
+     */
+    private suspend fun orderByRaceSpeed(urls: List<String>): List<String> {
+        if (urls.size <= 1) return urls
+        val candidates = urls.take(MAX_RACE_CANDIDATES)
+        val results = coroutineScope {
+            candidates.map { url ->
+                async(Dispatchers.IO) {
+                    val started = System.nanoTime()
+                    val ok = runCatching {
+                        val probe = Request.Builder()
+                            .url(url)
+                            .header("User-Agent", "GitHubUpdateManager-Android")
+                            .header("Accept", "application/octet-stream")
+                            .header("Range", "bytes=0-0")
+                            .build()
+                        probeClient.newCall(probe).execute().use { response ->
+                            runCatching { response.peekBody(1) }
+                            response.code in 200..399 || response.code == 416
+                        }
+                    }.getOrDefault(false)
+                    val latencyMs = (System.nanoTime() - started) / 1_000_000
+                    RaceResult(url, ok, latencyMs)
+                }
+            }.awaitAll()
+        }
+        val fastest = results.filter { it.ok }.sortedBy { it.latencyMs }.map { it.url }
+        val failed = results.filterNot { it.ok }.map { it.url }
+        val rest = urls.drop(candidates.size)
+        val sorted = (fastest + failed + rest).distinct()
+        if (fastest.isNotEmpty()) {
+            val summary = results.filter { it.ok }
+                .sortedBy { it.latencyMs }
+                .joinToString("；") { "${it.url.take(70)} ${it.latencyMs}ms" }
+            AppLogger.info("Download", "多镜像并发测速完成，优先使用最快线路", summary)
+        } else {
+            AppLogger.warn("Download", "多镜像并发测速全部失败，按原顺序尝试", "共 ${urls.size} 个地址")
+        }
+        return sorted
+    }
+
+    private data class RaceResult(val url: String, val ok: Boolean, val latencyMs: Long)
 
     private suspend fun downloadFromUrl(taskId: String, url: String, part: File, target: File) {
         val existing = if (part.exists()) part.length() else 0L
@@ -343,7 +405,7 @@ class DownloadManager(
 
     private fun dropTasksForMissingFiles() {
         _tasks.update { current ->
-            current.filterValues { it.filePath == null || File(it.filePath).exists() }
+            current.filterValues { it.filePath?.let { path -> File(path).exists() } ?: true }
         }
         _completed.update { current ->
             current.filterValues { path -> File(path).exists() }
@@ -416,6 +478,8 @@ class DownloadManager(
 
     companion object {
         private const val EMIT_INTERVAL_MS = 200L
+        private const val MAX_RACE_CANDIDATES = 4
+        private const val PROBE_TIMEOUT_SECONDS = 6L
     }
 }
 

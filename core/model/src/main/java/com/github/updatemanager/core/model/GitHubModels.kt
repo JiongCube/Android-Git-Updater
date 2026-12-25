@@ -48,6 +48,12 @@ data class RepoSummary(
 )
 
 @Serializable
+data class RepoSearchResponse(
+    @SerialName("total_count") val totalCount: Int = 0,
+    val items: List<RepoSummary> = emptyList(),
+)
+
+@Serializable
 data class ReleaseAuthor(
     val login: String = "",
     @SerialName("avatar_url") val avatarUrl: String = "",

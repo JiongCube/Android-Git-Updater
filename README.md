@@ -3,7 +3,7 @@
 面向国内网络环境的 Android 端 GitHub 更新管理器：扫描本机已安装 APP 与版本，绑定 GitHub 仓库，校验 Release 更新，多镜像下载稳定版 / 预发布版 / 旧版，直接调起系统安装器；附带 GitHub 仓库浏览、多途径翻译、本地收藏与记录。
 
 - 规格基线：`GitHub更新管理器-开发方案.md`（2026-12-24 汇总定稿）
-- 当前版本：`0.6.0-p5`（主应用）+ `1.0.0`（可选离线翻译插件 APK）（`minSdk 26` / `targetSdk 36`，Kotlin 2.1.20 + Compose 1.8.2 / BOM 2025.05.01）
+- 当前版本：`0.7.0-p6`（主应用）+ `1.0.0`（可选离线翻译插件 APK）（`minSdk 26` / `targetSdk 36`，Kotlin 2.1.20 + Compose 1.8.2 / BOM 2025.05.01）
 - 玻璃渲染：Haze `1.6.10`（实时背景模糊 + 噪点材质 + 高光 tint）
 - Markdown：Markwon `4.6.2`（core / ext-tables / ext-tasklist / ext-strikethrough）
 - 包名：`com.github.updatemanager`
@@ -16,8 +16,37 @@ export ANDROID_HOME=/opt/android-sdk   # 或修改 local.properties 的 sdk.dir
 ./gradlew :core:model:test :core:apk:testDebugUnitTest
 ```
 
-产物：`app/build/outputs/apk/debug/app-debug.apk`，以及便于分发的 `dist/github-update-manager-0.6.0-p5-debug.apk`。
+产物：`app/build/outputs/apk/debug/app-debug.apk`，以及便于分发的 `dist/github-update-manager-0.7.0-p6-debug.apk`。
 可选离线翻译插件（独立模块 `plugin:offline-translate`）：`./gradlew :plugin:offline-translate:assembleDebug` → `dist/github-update-manager-offline-translate-plugin-1.0.0-debug.apk`。
+
+## 0.7.0-p6 新增
+
+### 下载前预检面板
+- 版本时间线点击任意附件的「下载」先弹出「下载前预检」：文件大小 / 类型 / SHA-256 摘要（是否由 Release 提供）、Release 标题、标签版本相对本机版本的高低（高于 / 相同 / 低于 / 未知 / 未绑定）、已知签名指纹（历史记录）、候选下载线路顺序，以及需要先卸载、未绑定仅保存等风险提示；确认后才真正入队下载。暂停中任务仍直接继续。
+- 详情页下载完成后的校验升级：与首页一致地通过签名指纹库校验（首次记录 / 一致 / 不一致），**包名不符或签名不一致时阻止安装**；versionCode 更低时提供「卸载旧版本」动作，卸载返回后再点安装。
+
+### 仅关注仓库（不绑定本机应用）
+- 绑定弹窗新增「仅关注仓库（不绑定应用）」入口：只需填入仓库地址即可跟踪最新 Release，不要求本机安装对应 APP。
+- 首页新增「仅关注」卡片（紫色徽章）：展示仓库最新版本、标题、时间、发布产物数量与匹配到的附件；支持版本详情、仓库浏览、取消关注与预发布开关，不参与「待更新」计数，后台检查也会跳过。
+- 数据层 `AppBindingEntity` 新增 `trackOnly` 字段（Room v3→v4 非破坏性迁移），仅关注绑定的 `packageName` 使用合成值 `repo:owner/repo`，不干扰已装应用绑定逻辑。
+
+### 已装应用反查仓库
+- 绑定流程选择应用后，自动以应用名调用 GitHub Search API（`/search/repositories`）搜索可能的仓库，按 Star 降序展示前 6 个（名称、简介、★ 数），点击即可填入仓库地址；失败或未命中时不影响手动输入。
+- 搜索请求同样走镜像路由与健康度记录，并在运行日志中记录命中数量。
+
+### 我的收藏（分组 + 备注）
+- 首页顶栏新增收藏入口（心形图标）：按分组标签分组展示已收藏仓库；支持编辑备注（最长 200 字）与分组标签（内置 常用 / 待更新 / 工具 / 游戏 / 归档 快捷选项）、打开仓库、移除收藏。
+- 收藏数据结构 `FavoriteRepoEntity` 的 `note` / `groupLabel` 字段启用（实际落库更新）。
+
+### 下载历史与旧版回滚
+- 每次下载完成自动归档到下载历史（APK 会解析实际版本名与 versionCode，另存文件路径、大小、SHA-256、完成时间）；首页新增「下载历史与回滚」页面，展示每条记录的文件是否存在、版本与本机已装版本的升降关系。
+- 历史记录支持「校验并安装」：重新解析 APK、校验包名与签名指纹；本机版本更高时提示属于降级回滚并引导先卸载再安装；可单条删除记录或清空历史（不删除 APK 文件）。
+
+### 多镜像并发竞速选路
+- 下载开始前若有多个候选地址（官方 + 已启用镜像），并行发起 `Range: bytes=0-0` 轻量探测（单次 6 秒超时，最多 4 个并发），按首包耗时从快到慢重排下载顺序；失败地址排至末尾，全部失败时保持原顺序并按原逻辑逐个故障转移。运行日志记录每个镜像的探测耗时。
+
+### 更新日志版本差异对比
+- 版本卡片新增「对比上一版 +新增 −删除」按钮：与列表中上一版本（通常是上一发布）的更新日志做行级对比，弹窗用绿色 `+` / 红色 `−` 展示新增与删除的行；内容相同时提示一致。
 
 ## 0.6.0-p5 新增
 

@@ -33,6 +33,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -71,6 +73,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.github.updatemanager.core.model.DownloadProgress
 import com.github.updatemanager.core.model.DownloadStatus
 import com.github.updatemanager.core.model.InstalledApp
+import com.github.updatemanager.core.model.RepoSummary
 import com.github.updatemanager.core.model.SignatureVerdict
 import com.github.updatemanager.core.model.UpdateCandidate
 import com.github.updatemanager.core.model.UpdateStatus
@@ -90,6 +93,8 @@ fun HomeRoute(
     onOpenDetail: (repoFullName: String, packageName: String) -> Unit,
     onOpenRepo: (repoFullName: String) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenDownloads: () -> Unit = {},
+    onOpenFavorites: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -159,6 +164,12 @@ fun HomeRoute(
                 title = "更新管理",
                 subtitle = "${state.bindings.size} 个已绑定应用 · 待更新 ${state.pendingCount} 个",
                 actions = {
+                    IconButton(onClick = onOpenDownloads) {
+                        Icon(Icons.Filled.List, contentDescription = "下载历史与回滚", tint = MaterialTheme.colorScheme.onBackground)
+                    }
+                    IconButton(onClick = onOpenFavorites) {
+                        Icon(Icons.Filled.Favorite, contentDescription = "我的收藏", tint = MaterialTheme.colorScheme.onBackground)
+                    }
                     IconButton(onClick = { viewModel.refresh(forceRefresh = true) }) {
                         Icon(Icons.Filled.Refresh, contentDescription = "检查更新", tint = MaterialTheme.colorScheme.onBackground)
                     }
@@ -177,6 +188,8 @@ fun HomeRoute(
                         state = state,
                         onRefresh = { viewModel.refresh(forceRefresh = true) },
                         onAdd = viewModel::openBindDialog,
+                        onOpenDownloads = onOpenDownloads,
+                        onOpenFavorites = onOpenFavorites,
                     )
                 }
                 if (!notificationsGranted || !canInstallPackages) {
@@ -239,7 +252,7 @@ fun HomeRoute(
                         onResume = { viewModel.resumeDownload(viewModel.taskId(candidate)) },
                         onCancel = { viewModel.cancelDownload(viewModel.taskId(candidate)) },
                         onInstall = { viewModel.recheckDownloaded(viewModel.taskId(candidate)) },
-                        onDetail = { onOpenDetail(candidate.repoFullName, candidate.packageName) },
+                        onDetail = { onOpenDetail(candidate.repoFullName, if (candidate.trackOnly) "" else candidate.packageName) },
                         onRepo = { onOpenRepo(candidate.repoFullName) },
                         onUnbind = { viewModel.unbind(candidate) },
                         onTogglePrerelease = { viewModel.togglePrerelease(candidate) },
@@ -357,7 +370,13 @@ private fun openNotificationSettings(context: Context) {
 }
 
 @Composable
-private fun SummaryCard(state: HomeUiState, onRefresh: () -> Unit, onAdd: () -> Unit) {
+private fun SummaryCard(
+    state: HomeUiState,
+    onRefresh: () -> Unit,
+    onAdd: () -> Unit,
+    onOpenDownloads: () -> Unit,
+    onOpenFavorites: () -> Unit,
+) {
     GlassCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
@@ -381,7 +400,11 @@ private fun SummaryCard(state: HomeUiState, onRefresh: () -> Unit, onAdd: () -> 
             )
         }
         Spacer(Modifier.height(10.dp))
-        GlassButton(text = "添加应用并绑定仓库", onClick = onAdd, primary = false)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GlassButton(text = "添加应用并绑定仓库", onClick = onAdd, primary = false)
+            GlassTextButton("下载历史 / 回滚", onOpenDownloads)
+            GlassTextButton("收藏", onOpenFavorites)
+        }
     }
 }
 
@@ -402,6 +425,17 @@ private fun UpdateCard(
     onUnskip: () -> Unit,
     prereleaseEnabled: Boolean,
 ) {
+    if (candidate.trackOnly) {
+        TrackOnlyCard(
+            candidate = candidate,
+            onDetail = onDetail,
+            onRepo = onRepo,
+            onUnbind = onUnbind,
+            onTogglePrerelease = onTogglePrerelease,
+            prereleaseEnabled = prereleaseEnabled,
+        )
+        return
+    }
     val (statusText, statusColor) = statusLabel(candidate.status)
     val canDownload = candidate.asset != null &&
         (candidate.status == UpdateStatus.UPDATE_AVAILABLE || candidate.status == UpdateStatus.PRERELEASE_AVAILABLE)
@@ -520,6 +554,98 @@ private fun UpdateCard(
                 onCheckedChange = { onTogglePrerelease() },
                 enabled = prereleaseEnabled,
             )
+        }
+    }
+}
+
+/** 「仅关注仓库」卡片：不绑定本机应用，展示仓库最新 Release。 */
+@Composable
+private fun TrackOnlyCard(
+    candidate: UpdateCandidate,
+    onDetail: () -> Unit,
+    onRepo: () -> Unit,
+    onUnbind: () -> Unit,
+    onTogglePrerelease: () -> Unit,
+    prereleaseEnabled: Boolean,
+) {
+    GlassCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("★", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleMedium)
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = candidate.appLabel,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    GlassPill("仅关注", Color(0xFF7C3AED))
+                }
+                Text(
+                    text = candidate.repoFullName,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        val latest = buildString {
+            append("最新版本：")
+            append(candidate.targetVersionName ?: candidate.releaseTag ?: candidate.releaseTitle ?: "—")
+            if (candidate.releasePrerelease) append(" · 预发布")
+            candidate.releasePublishedAt?.let { append(" · ${formatIsoDate(it)}") }
+        }
+        Text(text = latest, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface)
+        val title = candidate.releaseTitle
+        if (!title.isNullOrBlank() && title != candidate.releaseTag) {
+            Spacer(Modifier.height(2.dp))
+            Text(title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        val msg = candidate.message
+        if (!msg.isNullOrBlank()) {
+            Spacer(Modifier.height(2.dp))
+            Text(
+                msg,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (candidate.status == UpdateStatus.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            GlassTextButton("版本详情", onDetail)
+            GlassTextButton("仓库", onRepo)
+            GlassTextButton("取消关注", onUnbind)
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(enabled = prereleaseEnabled) { onTogglePrerelease() }
+                .padding(start = 4.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("包含预发布版本", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                Text(
+                    if (candidate.includePrerelease) "已开启：展示 prerelease 版本" else "已关闭：仅展示正式版本",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = candidate.includePrerelease, onCheckedChange = { onTogglePrerelease() }, enabled = prereleaseEnabled)
         }
     }
 }
@@ -667,11 +793,20 @@ private fun AppBadge(label: String, size: Dp = 42.dp) {
 @Composable
 private fun BindDialog(state: HomeUiState, viewModel: HomeViewModel) {
     val selected = state.selectedApp
+    val repoStep = selected != null || state.bindTrackOnly
     AlertDialog(
         onDismissRequest = viewModel::closeBindDialog,
-        title = { Text(if (selected == null) "选择要管理的应用" else "绑定 GitHub 仓库") },
+        title = {
+            Text(
+                when {
+                    state.bindTrackOnly -> "关注 GitHub 仓库"
+                    selected == null -> "选择要管理的应用"
+                    else -> "绑定 GitHub 仓库"
+                },
+            )
+        },
         text = {
-            if (selected == null) {
+            if (!repoStep) {
                 Column {
                     var query by remember { mutableStateOf("") }
                     Text(
@@ -690,7 +825,7 @@ private fun BindDialog(state: HomeUiState, viewModel: HomeViewModel) {
                     val filtered = state.availableApps.filter {
                         query.isBlank() || it.label.contains(query, ignoreCase = true) || it.packageName.contains(query, ignoreCase = true)
                     }
-                    LazyColumn(modifier = Modifier.heightIn(max = 340.dp)) {
+                    LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
                         items(filtered, key = { it.packageName }) { app ->
                             InstalledAppRow(app = app, onClick = { viewModel.selectAppForBinding(app) })
                         }
@@ -704,14 +839,24 @@ private fun BindDialog(state: HomeUiState, viewModel: HomeViewModel) {
                             }
                         }
                     }
+                    Spacer(Modifier.height(8.dp))
+                    GlassButton("仅关注仓库（不绑定应用）", viewModel::startTrackOnlyBinding, primary = false)
                 }
             } else {
                 Column {
-                    Text(
-                        "${selected.label} · ${selected.versionName}（versionCode ${selected.versionCode}）",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    if (selected != null) {
+                        Text(
+                            "${selected.label} · ${selected.versionName}（versionCode ${selected.versionCode}）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        Text(
+                            "仅关注模式：不绑定本机应用，只跟踪该仓库的最新 Release（可在卡片上随时取消关注）。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Spacer(Modifier.height(10.dp))
                     GlassTextField(
                         value = state.repoInput,
@@ -719,6 +864,22 @@ private fun BindDialog(state: HomeUiState, viewModel: HomeViewModel) {
                         placeholder = "owner/repo 或完整 GitHub 链接",
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (selected != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            if (state.suggestingRepos) "正在按应用名反查可能的 GitHub 仓库…" else "可能的仓库（GitHub 搜索，点击填入）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (state.repoSuggestions.isNotEmpty()) {
+                            Spacer(Modifier.height(4.dp))
+                            LazyColumn(modifier = Modifier.heightIn(max = 148.dp)) {
+                                items(state.repoSuggestions, key = { it.id }) { repo ->
+                                    SuggestionRow(repo = repo, onClick = { viewModel.applyRepoInput(repo.fullName) })
+                                }
+                            }
+                        }
+                    }
                     val bindError = state.bindError
                     if (!bindError.isNullOrBlank()) {
                         Spacer(Modifier.height(6.dp))
@@ -726,25 +887,51 @@ private fun BindDialog(state: HomeUiState, viewModel: HomeViewModel) {
                     }
                     Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("包含预发布版本（prerelease）", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        Text(
+                            if (state.bindTrackOnly) "包含预发布版本（prerelease）" else "包含预发布版本（prerelease）",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f),
+                        )
                         Switch(checked = state.bindIncludePrerelease, onCheckedChange = viewModel::setBindIncludePrerelease)
                     }
                 }
             }
         },
         confirmButton = {
-            if (selected != null) {
-                TextButton(onClick = viewModel::confirmBind) { Text("绑定并检查") }
+            if (repoStep) {
+                TextButton(onClick = viewModel::confirmBind) { Text(if (state.bindTrackOnly) "关注并检查" else "绑定并检查") }
             }
         },
         dismissButton = {
-            if (selected == null) {
+            if (!repoStep) {
                 TextButton(onClick = viewModel::closeBindDialog) { Text("取消") }
             } else {
                 TextButton(onClick = viewModel::backToAppPicker) { Text("上一步") }
             }
         },
     )
+}
+
+@Composable
+private fun SuggestionRow(repo: RepoSummary, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(repo.fullName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val desc = repo.description
+            if (!desc.isNullOrBlank()) {
+                Text(desc, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Spacer(Modifier.width(6.dp))
+        Text("★ ${repo.stargazersCount}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 @Composable
@@ -823,4 +1010,5 @@ private fun statusLabel(status: UpdateStatus): Pair<String, Color> = when (statu
     UpdateStatus.ERROR -> "检查失败" to Color(0xFFDC2626)
     UpdateStatus.UNKNOWN -> "待确认" to Color(0xFF6B7280)
     UpdateStatus.SKIPPED -> "已跳过" to Color(0xFF6B7280)
+    UpdateStatus.TRACK_ONLY -> "仅关注" to Color(0xFF7C3AED)
 }

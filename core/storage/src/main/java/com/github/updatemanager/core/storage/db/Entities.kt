@@ -26,6 +26,7 @@ data class AppBindingEntity(
     val installedVersionCode: Long = 0L,
     val signerSha256: String? = null,
     val updatedAt: Long = 0L,
+    val trackOnly: Boolean = false,
 )
 
 @Serializable

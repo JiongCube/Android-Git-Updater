@@ -9,6 +9,7 @@ import com.github.updatemanager.core.model.MirrorKind
 import com.github.updatemanager.core.model.ReadmeInfo
 import com.github.updatemanager.core.model.ReleaseInfo
 import com.github.updatemanager.core.model.RepoRef
+import com.github.updatemanager.core.model.RepoSearchResponse
 import com.github.updatemanager.core.model.RepoSummary
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
@@ -19,6 +20,7 @@ import okhttp3.Headers
 import retrofit2.HttpException
 import retrofit2.Response
 import java.io.IOException
+import java.net.URLEncoder
 import java.util.Base64
 
 data class CachedReleases(
@@ -42,6 +44,8 @@ interface GithubRepository {
     suspend fun getContributors(ref: RepoRef): List<ContributorInfo>
     suspend fun getIssues(ref: RepoRef, page: Int = 1): List<IssueInfo>
     suspend fun getCurrentUser(): GitHubUser
+    /** 通过 GitHub Search API 按名称/描述搜索仓库（用于「已装应用反查仓库」）。 */
+    suspend fun searchRepositories(query: String, limit: Int = 6): List<RepoSummary>
     val mirrorRouter: MirrorRouter
 }
 
@@ -126,6 +130,15 @@ class DefaultGithubRepository(
         request("/repos/${ref.owner}/${ref.name}/issues?state=all&per_page=30&page=$page") { api.listIssues(it) }
 
     override suspend fun getCurrentUser(): GitHubUser = request("/user") { api.getCurrentUser(it) }
+
+    override suspend fun searchRepositories(query: String, limit: Int): List<RepoSummary> {
+        val cleaned = query.trim()
+        if (cleaned.isBlank()) return emptyList()
+        val encoded = URLEncoder.encode(cleaned, "UTF-8")
+        val path = "/search/repositories?q=$encoded&per_page=${limit.coerceIn(1, 10)}&sort=stars&order=desc"
+        val response: RepoSearchResponse = request(path) { api.searchRepos(it) }
+        return response.items
+    }
 
     private data class ReleasesPage(
         val items: List<ReleaseInfo>,

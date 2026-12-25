@@ -90,6 +90,29 @@ class WatchRepository(
         watchDao.delete(repoFullName)
     }
 
+    /** 仅关注仓库：不绑定本机应用，packageName 使用合成值 repo:owner/name。 */
+    suspend fun bindTrackOnly(ref: RepoRef, includePrerelease: Boolean = false) {
+        watchRepo(ref, includePrerelease)
+        bindingDao.upsert(
+            AppBindingEntity(
+                packageName = trackOnlyPackage(ref.fullName),
+                repoFullName = ref.fullName,
+                appLabel = ref.name,
+                installedVersionName = "",
+                installedVersionCode = 0L,
+                signerSha256 = null,
+                updatedAt = clock(),
+                trackOnly = true,
+            ),
+        )
+    }
+
+    suspend fun unbindTrackOnly(repoFullName: String) {
+        bindingDao.delete(trackOnlyPackage(repoFullName))
+        val remaining = bindingDao.findByRepo(repoFullName)
+        if (remaining.isEmpty()) watchDao.delete(repoFullName)
+    }
+
     suspend fun bindingFor(packageName: String): AppBinding? = bindingDao.find(packageName)?.toModel()
 
     /** 用最新的设备状态刷新绑定记录，返回更新后的绑定。 */
@@ -123,8 +146,16 @@ class WatchRepository(
         installedVersionCode = installedVersionCode,
         signerSha256 = signerSha256,
         updatedAt = updatedAt,
+        trackOnly = trackOnly,
     )
 }
+
+const val TRACK_ONLY_PREFIX = "repo:"
+
+fun trackOnlyPackage(repoFullName: String): String = "$TRACK_ONLY_PREFIX$repoFullName"
+
+fun isTrackOnlyBinding(binding: AppBinding): Boolean =
+    binding.trackOnly || binding.packageName.startsWith(TRACK_ONLY_PREFIX)
 
 class ReleaseCacheRepository(
     private val db: AppDatabase,
@@ -291,6 +322,25 @@ class DownloadHistoryRepository(private val db: AppDatabase) {
         }
     }
 
+    suspend fun getAll(): List<DownloadRecord> = dao.getAll().map {
+        DownloadRecord(
+            id = it.id,
+            packageName = it.packageName,
+            repoFullName = it.repoFullName,
+            versionName = it.versionName,
+            versionCode = it.versionCode,
+            assetName = it.assetName,
+            filePath = it.filePath,
+            sizeBytes = it.sizeBytes,
+            sha256 = it.sha256,
+            completedAt = it.completedAt,
+        )
+    }
+
+    suspend fun delete(id: Long) = dao.deleteById(id)
+
+    suspend fun clear() = dao.clear()
+
     suspend fun count(): Int = dao.count()
 
     suspend fun record(record: DownloadRecord): Long = dao.insert(
@@ -324,6 +374,22 @@ class FavoriteRepository(private val db: AppDatabase, private val clock: () -> L
 
     suspend fun isFavorite(repoFullName: String): Boolean =
         dao.getAll().any { it.repoFullName == repoFullName }
+
+    suspend fun get(repoFullName: String): FavoriteRepoEntity? =
+        dao.getAll().firstOrNull { it.repoFullName == repoFullName }
+
+    /** 更新收藏的备注与分组标签；尚无收藏时顺带创建。 */
+    suspend fun setMeta(repoFullName: String, note: String, groupLabel: String) {
+        val existing = get(repoFullName)
+        dao.upsert(
+            FavoriteRepoEntity(
+                repoFullName = repoFullName,
+                note = note.trim().take(200),
+                groupLabel = groupLabel.trim().take(30),
+                createdAt = existing?.createdAt ?: clock(),
+            ),
+        )
+    }
 
     suspend fun delete(repoFullName: String) = dao.delete(repoFullName)
 }

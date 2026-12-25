@@ -6,6 +6,7 @@ import com.github.updatemanager.core.model.GitHubUser
 import com.github.updatemanager.core.model.IssueInfo
 import com.github.updatemanager.core.model.ReadmePayload
 import com.github.updatemanager.core.model.ReleaseInfo
+import com.github.updatemanager.core.model.RepoSearchResponse
 import com.github.updatemanager.core.model.RepoSummary
 import retrofit2.Response
 import retrofit2.http.GET
@@ -43,4 +44,7 @@ interface GitHubApi {
 
     @GET
     suspend fun getCurrentUser(@Url url: String): GitHubUser
+
+    @GET
+    suspend fun searchRepos(@Url url: String): RepoSearchResponse
 }
