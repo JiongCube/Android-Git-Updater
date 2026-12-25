@@ -21,6 +21,8 @@ import androidx.navigation.navArgument
 import com.github.updatemanager.core.model.ThemeConfig
 import com.github.updatemanager.feature.detail.VersionDetailRoute
 import com.github.updatemanager.feature.detail.VersionDetailViewModel
+import com.github.updatemanager.feature.home.AppVersionHistoryRoute
+import com.github.updatemanager.feature.home.AppVersionHistoryViewModel
 import com.github.updatemanager.feature.home.DownloadsHistoryRoute
 import com.github.updatemanager.feature.home.DownloadsHistoryViewModel
 import com.github.updatemanager.feature.home.FavoritesRoute
@@ -69,6 +71,7 @@ private fun AppNavHost(graph: AppGraph) {
                             signatureRepo = graph.signatureRepo,
                             assetRuleRepo = graph.assetRuleRepo,
                             skippedRepo = graph.skippedRepo,
+                            versionHistoryRepo = graph.appVersionHistory,
                         )
                     }
                 },
@@ -83,6 +86,7 @@ private fun AppNavHost(graph: AppGraph) {
                 onOpenDownloads = { navController.navigate("downloads") },
                 onOpenFavorites = { navController.navigate("favorites") },
                 onOpenDiscover = { navController.navigate("discover") },
+                onOpenAppHistory = { navController.navigate("app_history") },
             )
         }
 
@@ -184,6 +188,17 @@ private fun AppNavHost(graph: AppGraph) {
             DownloadsHistoryRoute(viewModel = viewModel, onBack = { navController.popBackStack() })
         }
 
+        composable("app_history") {
+            val viewModel: AppVersionHistoryViewModel = viewModel(
+                factory = viewModelFactory {
+                    initializer {
+                        AppVersionHistoryViewModel(historyRepo = graph.appVersionHistory)
+                    }
+                },
+            )
+            AppVersionHistoryRoute(viewModel = viewModel, onBack = { navController.popBackStack() })
+        }
+
         composable("favorites") {
             val viewModel: FavoritesViewModel = viewModel(
                 factory = viewModelFactory {
@@ -233,6 +248,7 @@ private fun AppNavHost(graph: AppGraph) {
                 onOpenSelfRepo = { repo ->
                     navController.navigate("detail?repo=${Uri.encode(repo)}&pkg=")
                 },
+                onOpenAppHistory = { navController.navigate("app_history") },
             )
         }
     }

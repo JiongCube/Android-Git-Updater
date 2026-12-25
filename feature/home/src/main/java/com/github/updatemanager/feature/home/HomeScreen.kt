@@ -31,7 +31,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.List
@@ -97,6 +99,7 @@ fun HomeRoute(
     onOpenDownloads: () -> Unit = {},
     onOpenFavorites: () -> Unit = {},
     onOpenDiscover: () -> Unit = {},
+    onOpenAppHistory: () -> Unit = {},
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -198,6 +201,8 @@ fun HomeRoute(
                         onAdd = viewModel::openBindDialog,
                         onOpenDownloads = onOpenDownloads,
                         onOpenFavorites = onOpenFavorites,
+                        onOpenAppHistory = onOpenAppHistory,
+                        onQuickCheck = viewModel::openQuickCheck,
                     )
                 }
                 if (!notificationsGranted || !canInstallPackages || !canReadApps) {
@@ -297,6 +302,114 @@ fun HomeRoute(
             },
         )
     }
+    if (state.quickCheckOpen) {
+        QuickCheckDialog(
+            state = state,
+            viewModel = viewModel,
+            onOpenDetail = { repo, pkg ->
+                viewModel.closeQuickCheck()
+                onOpenDetail(repo, pkg)
+            },
+        )
+    }
+}
+
+@Composable
+private fun QuickCheckDialog(
+    state: HomeUiState,
+    viewModel: HomeViewModel,
+    onOpenDetail: (repoFullName: String, packageName: String) -> Unit,
+) {
+    val result = state.quickCheckResult
+    AlertDialog(
+        onDismissRequest = viewModel::closeQuickCheck,
+        title = { Text("单独检测仓库") },
+        text = {
+            Column(modifier = Modifier.heightIn(max = 460.dp)) {
+                Text(
+                    "输入任意 GitHub 仓库地址，单独拉取并检测其最新 Release 与匹配 APK；不会修改关注列表，也不要求绑定本机应用。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        GlassTextField(
+                            value = state.quickCheckInput,
+                            onValueChange = viewModel::setQuickCheckInput,
+                            placeholder = "owner/repo 或完整 GitHub 链接",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    GlassButton(
+                        text = if (state.quickCheckLoading) "检测中…" else "检测",
+                        onClick = viewModel::runQuickCheck,
+                        enabled = !state.quickCheckLoading,
+                    )
+                }
+                val error = state.quickCheckError
+                if (!error.isNullOrBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                if (state.quickCheckLoading) {
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                if (result != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                        Text(result.repoFullName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                        if (result.description.isNotBlank()) {
+                            Text(result.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "★ ${result.stars} · Fork ${result.forks} · 共 ${result.releaseCount} 个正式/预发布版本",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        if (result.latestTag.isBlank()) {
+                            Text("仓库还没有发布 Release", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                GlassPill("最新 ${result.latestTag}", MaterialTheme.colorScheme.primary)
+                                if (result.latestPrerelease) GlassPill("预发布", Color(0xFFD97706))
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            Text(result.latestTitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                            if (result.latestPublishedAt != null) {
+                                Text("发布于 ${formatIsoDate(result.latestPublishedAt)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Spacer(Modifier.height(3.dp))
+                            val assetText = result.assetName?.let { "${it}（${formatBytes(result.assetSize)}）" } ?: "未匹配到 APK 附件"
+                            Text("匹配的 APK：$assetText", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                        }
+                        val bound = result.boundSummary
+                        if (!bound.isNullOrBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(bound, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (result != null) {
+                Row {
+                    TextButton(onClick = { onOpenDetail(result.repoFullName, result.boundPackageName) }) { Text("查看版本") }
+                    if (result.boundSummary == null) {
+                        TextButton(onClick = viewModel::watchQuickCheckRepo) { Text("仅关注") }
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = viewModel::closeQuickCheck) { Text("关闭") }
+        },
+    )
 }
 
 /** 本次进程内用户是否已对自动权限弹窗选择「稍后再说」，避免返回首页时反复打扰。 */
@@ -417,6 +530,8 @@ private fun SummaryCard(
     onAdd: () -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenFavorites: () -> Unit,
+    onOpenAppHistory: () -> Unit,
+    onQuickCheck: () -> Unit,
 ) {
     GlassCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -443,8 +558,12 @@ private fun SummaryCard(
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             GlassButton(text = "添加应用并绑定仓库", onClick = onAdd, primary = false)
-            GlassTextButton("下载历史 / 回滚", onOpenDownloads)
+            GlassTextButton("单独检测仓库", onQuickCheck)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            GlassTextButton("下载历史", onOpenDownloads)
             GlassTextButton("收藏", onOpenFavorites)
+            GlassTextButton("应用变更", onOpenAppHistory)
         }
     }
 }

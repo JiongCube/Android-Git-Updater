@@ -17,7 +17,11 @@ import com.github.updatemanager.core.storage.db.AppDatabase
 import com.github.updatemanager.core.storage.db.AssetRuleEntity
 import com.github.updatemanager.core.storage.db.DownloadRecordEntity
 import com.github.updatemanager.core.storage.db.FavoriteRepoEntity
-import com.github.updatemanager.core.storage.db.ReleaseCacheEntity
+import androidx.room.withTransaction
+import com.github.updatemanager.core.model.AppLogger
+import com.github.updatemanager.core.storage.db.AppVersionHistoryEntity
+import com.github.updatemanager.core.storage.db.ReleaseCacheEntryEntity
+import com.github.updatemanager.core.storage.db.ReleaseCacheMetaEntity
 import com.github.updatemanager.core.storage.db.SignatureEntity
 import com.github.updatemanager.core.storage.db.SkippedVersionEntity
 import com.github.updatemanager.core.storage.db.TranslationContentEntity
@@ -165,28 +169,66 @@ class ReleaseCacheRepository(
     private val dao = db.releaseCacheDao()
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
+    /**
+     * 读取 Release 缓存：meta 与每个 Release 分表存储，单行体积受控，不会再因整仓 JSON 过大触发
+     * CursorWindow 上限（Row too big to fit into CursorWindow）。
+     */
     override suspend fun getCachedReleases(repoFullName: String): CachedReleases? {
-        val entity = dao.find(repoFullName) ?: return null
-        val releases = runCatching { json.decodeFromString<List<ReleaseInfo>>(entity.releasesJson) }.getOrNull() ?: return null
-        return CachedReleases(releases = releases, etag = entity.etag, fetchedAt = entity.fetchedAt)
+        return runCatching {
+            val meta = dao.findMeta(repoFullName) ?: return null
+            val entries = dao.entries(repoFullName)
+            val releases = entries.mapNotNull { entry ->
+                runCatching { json.decodeFromString<ReleaseInfo>(entry.payload) }.getOrNull()
+            }
+            CachedReleases(releases = releases, etag = meta.etag, fetchedAt = meta.fetchedAt)
+        }.onFailure { e ->
+            AppLogger.warn("Cache", "读取 Release 缓存失败，已忽略该缓存", "${repoFullName}：${e.message}")
+            runCatching { dao.deleteEntries(repoFullName); dao.deleteMeta(repoFullName) }
+        }.getOrNull()
     }
 
     override suspend fun putCachedReleases(repoFullName: String, etag: String?, releases: List<ReleaseInfo>) {
-        dao.upsert(
-            ReleaseCacheEntity(
-                repoFullName = repoFullName,
-                releasesJson = json.encodeToString(releases),
-                etag = etag,
-                fetchedAt = clock(),
-            ),
-        )
+        runCatching {
+            val entries = releases.mapIndexedNotNull { index, release ->
+                encodeEntry(repoFullName, index, release)
+            }
+            db.withTransaction {
+                dao.deleteEntries(repoFullName)
+                if (entries.isNotEmpty()) dao.insertEntries(entries)
+                dao.upsertMeta(ReleaseCacheMetaEntity(repoFullName, etag, clock()))
+            }
+        }.onFailure { e ->
+            AppLogger.warn("Cache", "写入 Release 缓存失败（不影响本次展示）", "${repoFullName}：${e.message}")
+        }
+    }
+
+    /** 单条缓存行控制在约 30 万字符内（UTF-8 下 ≤ ~1MB）；超长更新日志截断后仍可离线查看开头。 */
+    private fun encodeEntry(repoFullName: String, index: Int, release: ReleaseInfo): ReleaseCacheEntryEntity? {
+        var payload = runCatching { json.encodeToString(release) }.getOrNull() ?: return null
+        if (payload.length > MAX_ENTRY_CHARS) {
+            val overflow = payload.length - MAX_ENTRY_CHARS
+            val keep = (release.body.length - overflow).coerceAtLeast(0)
+            val truncated = release.copy(body = release.body.take(keep) + "\n\n…（更新日志过长，缓存已截断，联网后可查看完整内容）")
+            payload = runCatching { json.encodeToString(truncated) }.getOrNull() ?: return null
+            if (payload.length > MAX_ENTRY_CHARS) return null
+        }
+        return ReleaseCacheEntryEntity(repoFullName = repoFullName, position = index, payload = payload)
     }
 
     suspend fun count(): Int = dao.count()
 
+    suspend fun entryCount(): Int = dao.entryCount()
+
     suspend fun sizeBytes(): Long = dao.sizeBytes()
 
-    suspend fun clear() = dao.clear()
+    suspend fun clear() {
+        dao.clearEntries()
+        dao.clearMeta()
+    }
+
+    companion object {
+        private const val MAX_ENTRY_CHARS = 300_000
+    }
 }
 
 class SignatureRepository(
@@ -484,4 +526,86 @@ class SkippedVersionRepository(
     suspend fun clearForRepo(repoFullName: String) = dao.deleteByRepo(repoFullName)
 
     suspend fun clearAll() = dao.clear()
+}
+
+data class AppVersionChange(
+    val id: Long,
+    val packageName: String,
+    val appLabel: String,
+    val repoFullName: String,
+    val previousVersionName: String,
+    val previousVersionCode: Long,
+    val newVersionName: String,
+    val newVersionCode: Long,
+    val changedAt: Long,
+    val source: String,
+)
+
+/** 已装应用版本变更历史：检查更新/后台检查发现本机应用版本变化时记录前后版本。 */
+class AppVersionHistoryRepository(
+    private val db: AppDatabase,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+) {
+    private val dao = db.appVersionHistoryDao()
+
+    fun observeAll(): Flow<List<AppVersionChange>> = dao.observeAll().map { list ->
+        list.map {
+            AppVersionChange(
+                id = it.id,
+                packageName = it.packageName,
+                appLabel = it.appLabel,
+                repoFullName = it.repoFullName,
+                previousVersionName = it.previousVersionName,
+                previousVersionCode = it.previousVersionCode,
+                newVersionName = it.newVersionName,
+                newVersionCode = it.newVersionCode,
+                changedAt = it.changedAt,
+                source = it.source,
+            )
+        }
+    }
+
+    suspend fun recent(limit: Int = 200): List<AppVersionChange> = dao.recent(limit).map {
+        AppVersionChange(
+            id = it.id,
+            packageName = it.packageName,
+            appLabel = it.appLabel,
+            repoFullName = it.repoFullName,
+            previousVersionName = it.previousVersionName,
+            previousVersionCode = it.previousVersionCode,
+            newVersionName = it.newVersionName,
+            newVersionCode = it.newVersionCode,
+            changedAt = it.changedAt,
+            source = it.source,
+        )
+    }
+
+    suspend fun record(
+        packageName: String,
+        appLabel: String,
+        repoFullName: String,
+        previousVersionName: String,
+        previousVersionCode: Long,
+        newVersionName: String,
+        newVersionCode: Long,
+        source: String,
+    ) {
+        dao.insert(
+            AppVersionHistoryEntity(
+                packageName = packageName,
+                appLabel = appLabel,
+                repoFullName = repoFullName,
+                previousVersionName = previousVersionName,
+                previousVersionCode = previousVersionCode,
+                newVersionName = newVersionName,
+                newVersionCode = newVersionCode,
+                changedAt = clock(),
+                source = source,
+            ),
+        )
+    }
+
+    suspend fun count(): Int = dao.count()
+
+    suspend fun clear() = dao.clear()
 }

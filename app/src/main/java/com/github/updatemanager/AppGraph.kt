@@ -16,6 +16,7 @@ import com.github.updatemanager.core.network.GithubRepository
 import com.github.updatemanager.core.network.GitHubTokenProvider
 import com.github.updatemanager.core.network.MirrorRouter
 import com.github.updatemanager.core.network.NetworkFactory
+import com.github.updatemanager.core.storage.AppVersionHistoryRepository
 import com.github.updatemanager.core.storage.AssetRuleRepository
 import com.github.updatemanager.core.storage.BackupManager
 import com.github.updatemanager.core.storage.DownloadHistoryRepository
@@ -74,6 +75,7 @@ class AppGraph(context: Context) {
     val favoriteRepo = FavoriteRepository(database)
     val translationCache = TranslationCacheRepository(database)
     val downloadHistory = DownloadHistoryRepository(database)
+    val appVersionHistory = AppVersionHistoryRepository(database)
     val backupManager = BackupManager(database, settingsStore)
     val offlinePluginClient = OfflinePluginClient(appContext)
 
@@ -141,6 +143,13 @@ class AppGraph(context: Context) {
         // 自定义下载目录变化时同步到下载器
         appScope.launch {
             settingsStore.downloadDirUri.collectLatest { downloadManager.updateExportDirectory(it) }
+        }
+        // Shizuku 静默安装开关
+        appScope.launch {
+            settingsStore.shizukuInstallEnabled.collectLatest { enabled ->
+                installHelper.useShizuku = enabled
+                AppLogger.info("Install", if (enabled) "已启用 Shizuku 静默安装（可用时优先，失败回退系统安装器）" else "已关闭 Shizuku 静默安装")
+            }
         }
         BackgroundCheckTrigger.runNow = { updateCheckScheduler.enqueueOneTimeNow() }
         // 后台定时检查：开关/间隔变化时重新调度 WorkManager 唯一周期任务

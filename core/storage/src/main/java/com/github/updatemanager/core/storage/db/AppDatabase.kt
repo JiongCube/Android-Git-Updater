@@ -11,7 +11,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
     entities = [
         WatchedRepoEntity::class,
         AppBindingEntity::class,
-        ReleaseCacheEntity::class,
+        ReleaseCacheMetaEntity::class,
+        ReleaseCacheEntryEntity::class,
+        AppVersionHistoryEntity::class,
         SignatureEntity::class,
         TranslationCacheEntity::class,
         TranslationContentEntity::class,
@@ -20,13 +22,14 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AssetRuleEntity::class,
         SkippedVersionEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun watchDao(): WatchDao
     abstract fun bindingDao(): BindingDao
     abstract fun releaseCacheDao(): ReleaseCacheDao
+    abstract fun appVersionHistoryDao(): AppVersionHistoryDao
     abstract fun signatureDao(): SignatureDao
     abstract fun translationDao(): TranslationDao
     abstract fun downloadDao(): DownloadDao
@@ -65,9 +68,37 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v4 → v5：
+         * - Release 缓存从「整仓单行 JSON」改为「每 Release 一行」，修复大仓库缓存超 CursorWindow 上限；
+         *   旧缓存直接丢弃（可重新拉取）；
+         * - 新增已装应用版本变更历史表。
+         */
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS `release_cache`")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `release_cache_meta` (" +
+                        "`repoFullName` TEXT NOT NULL, `etag` TEXT, `fetchedAt` INTEGER NOT NULL, PRIMARY KEY(`repoFullName`))",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `release_cache_entries` (" +
+                        "`repoFullName` TEXT NOT NULL, `position` INTEGER NOT NULL, `payload` TEXT NOT NULL, " +
+                        "PRIMARY KEY(`repoFullName`, `position`))",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `app_version_history` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `packageName` TEXT NOT NULL, " +
+                        "`appLabel` TEXT NOT NULL, `repoFullName` TEXT NOT NULL, `previousVersionName` TEXT NOT NULL, " +
+                        "`previousVersionCode` INTEGER NOT NULL, `newVersionName` TEXT NOT NULL, " +
+                        "`newVersionCode` INTEGER NOT NULL, `changedAt` INTEGER NOT NULL, `source` TEXT NOT NULL)",
+                )
+            }
+        }
+
         fun create(context: Context): AppDatabase =
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "github_update_manager.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
     }
 }

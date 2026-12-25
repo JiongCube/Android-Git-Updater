@@ -17,10 +17,25 @@ enum class DiscoverMode(val label: String) {
     POPULAR("热门 Android"),
     TRENDING("近期更新"),
     RISING("新星崛起"),
+    NEWEST("最新收录"),
+    KOTLIN("Kotlin 应用"),
+    FDROID("F-Droid"),
+}
+
+enum class DiscoverCategory(val label: String, val keyword: String) {
+    ALL("全部分类", ""),
+    TOOLS("工具", "tools"),
+    GAMES("游戏", "game"),
+    MEDIA("影音", "player"),
+    READING("阅读", "reader"),
+    DEV("开发", "developer"),
+    NETWORK("下载/网络", "network"),
+    SYSTEM("启动器/系统", "launcher"),
 }
 
 data class DiscoverUiState(
     val mode: DiscoverMode = DiscoverMode.POPULAR,
+    val category: DiscoverCategory = DiscoverCategory.ALL,
     val queryInput: String = "",
     val loading: Boolean = false,
     val loadingMore: Boolean = false,
@@ -50,6 +65,12 @@ class DiscoverViewModel(
     fun selectMode(mode: DiscoverMode) {
         if (mode == _state.value.mode) return
         _state.update { it.copy(mode = mode, queryInput = "", results = emptyList(), page = 0, hasMore = true, error = null) }
+        load(reset = true)
+    }
+
+    fun selectCategory(category: DiscoverCategory) {
+        if (category == _state.value.category) return
+        _state.update { it.copy(category = category, results = emptyList(), page = 0, hasMore = true, error = null) }
         load(reset = true)
     }
 
@@ -133,14 +154,20 @@ class DiscoverViewModel(
     }
 
     private fun effectiveQuery(state: DiscoverUiState): String {
+        val keyword = state.category.keyword
         val custom = state.queryInput.trim()
-        if (custom.isNotBlank()) return custom
+        if (custom.isNotBlank()) return if (keyword.isBlank()) custom else "$custom $keyword"
         val since = LocalDate.now().minusDays(30)
-        return when (state.mode) {
+        val week = LocalDate.now().minusDays(7)
+        val base = when (state.mode) {
             DiscoverMode.POPULAR -> "android in:name,description,topics stars:>500"
             DiscoverMode.TRENDING -> "android pushed:>$since"
             DiscoverMode.RISING -> "android created:>$since stars:>100"
+            DiscoverMode.NEWEST -> "android created:>$week stars:>20"
+            DiscoverMode.KOTLIN -> "android language:kotlin stars:>200"
+            DiscoverMode.FDROID -> "fdroid stars:>100"
         }
+        return if (keyword.isBlank()) base else "$base $keyword"
     }
 
     companion object {

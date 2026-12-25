@@ -107,6 +107,24 @@ class BackgroundUpdateChecker(private val graph: AppGraph) {
         for (binding in bindings) {
             val ref = RepoRefParser.parse(binding.repoFullName) ?: continue
             val app = installed[binding.packageName] ?: continue
+            // 记录后台检查发现的本机应用版本变化（例如用户通过系统/其他商店升级了应用）
+            val prevCode = binding.installedVersionCode
+            if (prevCode > 0L && (prevCode != app.versionCode || (binding.installedVersionName.isNotBlank() && binding.installedVersionName != app.versionName))) {
+                runCatching {
+                    graph.appVersionHistory.record(
+                        packageName = app.packageName,
+                        appLabel = app.label,
+                        repoFullName = ref.fullName,
+                        previousVersionName = binding.installedVersionName,
+                        previousVersionCode = prevCode,
+                        newVersionName = app.versionName,
+                        newVersionCode = app.versionCode,
+                        source = "background",
+                    )
+                }
+                graph.watchRepo.refreshBindingSnapshot(app)
+                AppLogger.info("History", "后台检查记录版本变化：${app.label}", "${binding.installedVersionName}($prevCode) → ${app.versionName}(${app.versionCode})")
+            }
             val includePre = graph.watchRepo.findWatch(ref.fullName)?.includePrerelease ?: false
             try {
                 val releases = graph.github.getReleases(ref, forceRefresh = true)
