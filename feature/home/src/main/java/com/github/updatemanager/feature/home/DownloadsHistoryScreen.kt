@@ -39,6 +39,7 @@ import com.github.updatemanager.ui.theme.GlassPill
 import com.github.updatemanager.ui.theme.GlassTextButton
 import com.github.updatemanager.ui.theme.GlassTopBar
 import com.github.updatemanager.ui.theme.formatBytes
+import com.github.updatemanager.core.apk.ApkDetails
 import com.github.updatemanager.ui.theme.formatEpochDate
 
 @Composable
@@ -102,6 +103,7 @@ fun DownloadsHistoryRoute(
                     HistoryCard(
                         item = item,
                         onInstall = { viewModel.prepareInstall(item) },
+                        onDetails = { viewModel.showDetails(item) },
                         onDelete = { viewModel.deleteRecord(item) },
                     )
                 }
@@ -143,12 +145,116 @@ fun DownloadsHistoryRoute(
             },
         )
     }
+
+    val details = state.details
+    if (details != null) {
+        ApkDetailsDialog(
+            title = state.detailsTitle,
+            details = details,
+            onDismiss = viewModel::dismissDetails,
+        )
+    }
+}
+
+@Composable
+private fun ApkDetailsDialog(title: String, details: ApkDetails, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("APK 预检详情") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(title, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GlassPill(details.label, MaterialTheme.colorScheme.primary)
+                    if (details.debuggable) GlassPill("Debug 构建", Color(0xFFDC2626))
+                }
+                Spacer(Modifier.height(6.dp))
+                DetailLine("包名", details.packageName)
+                DetailLine("版本", "${details.versionName}（versionCode ${details.versionCode}）")
+                DetailLine("SDK", "minSdk ${details.minSdk} · targetSdk ${details.targetSdk}")
+                DetailLine("安装位置", details.installLocation)
+                DetailLine("原生 ABI", details.abis.joinToString(", ").ifBlank { "无原生库（纯 Java/Kotlin）" })
+                DetailLine("签名 SHA-256", details.signerSha256?.chunked(8)?.joinToString(":") ?: "未知")
+
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "权限（${details.permissions.size} 个 · 危险 ${details.dangerousCount} 个）",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (details.permissions.isEmpty()) {
+                    Text("未声明任何权限", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    details.permissions.forEach { perm ->
+                        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp), verticalAlignment = Alignment.Top) {
+                            Text(
+                                perm.name,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (perm.dangerous) Color(0xFFDC2626) else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            GlassPill(
+                                perm.protection,
+                                if (perm.dangerous) Color(0xFFDC2626) else Color(0xFF6B7280),
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "组件（Activity ${details.activityCount} · Service ${details.serviceCount} · Receiver ${details.receiverCount} · Provider ${details.providerCount}，其中导出 ${details.exportedCount} 个）",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                val exported = details.components.filter { it.exported }
+                if (exported.isEmpty()) {
+                    Text("没有导出的组件", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    exported.take(40).forEach { component ->
+                        Text(
+                            "${component.type} · ${component.name.substringAfterLast('.')}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFD97706),
+                        )
+                    }
+                    if (exported.size > 40) {
+                        Text("… 另有 ${exported.size - 40} 个导出组件", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+    )
+}
+
+@Composable
+private fun DetailLine(label: String, value: String) {
+    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp), verticalAlignment = Alignment.Top) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.width(86.dp),
+        )
+        Text(
+            value,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+    }
 }
 
 @Composable
 private fun HistoryCard(
     item: HistoryItem,
     onInstall: () -> Unit,
+    onDetails: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val record = item.record
@@ -217,6 +323,7 @@ private fun HistoryCard(
                 onClick = onInstall,
                 enabled = item.exists,
             )
+            GlassTextButton("详情", onDetails, enabled = item.exists)
             GlassTextButton("删除记录", onDelete)
             if (item.exists && record.versionCode > 0 && record.versionCode < item.installedVersionCode) {
                 GlassPill("可回滚", Color(0xFF7C3AED))

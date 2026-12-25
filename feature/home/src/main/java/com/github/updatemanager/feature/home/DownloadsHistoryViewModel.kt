@@ -2,6 +2,7 @@ package com.github.updatemanager.feature.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.github.updatemanager.core.apk.ApkDetails
 import com.github.updatemanager.core.apk.ApkInspector
 import com.github.updatemanager.core.apk.ApkScanner
 import com.github.updatemanager.core.apk.ApkSignatures
@@ -37,6 +38,8 @@ data class DownloadsHistoryUiState(
     val loading: Boolean = true,
     val items: List<HistoryItem> = emptyList(),
     val prompt: HistoryInstallPrompt? = null,
+    val details: ApkDetails? = null,
+    val detailsTitle: String = "",
     val message: String? = null,
 )
 
@@ -192,6 +195,30 @@ class DownloadsHistoryViewModel(
     }
 
     fun dismissPrompt() = _state.update { it.copy(prompt = null) }
+
+    /** 解析 APK 的权限、导出组件、ABI、SDK 等信息，供预检面板展示。 */
+    fun showDetails(item: HistoryItem) {
+        viewModelScope.launch {
+            val file = File(item.record.filePath)
+            if (!file.exists()) {
+                _state.update { it.copy(message = "APK 文件已不存在（可能被缓存清理删除）") }
+                return@launch
+            }
+            val details = inspector.inspectDetails(file)
+            if (details == null) {
+                _state.update { it.copy(message = "无法解析该 APK 详情") }
+                return@launch
+            }
+            AppLogger.info(
+                "History",
+                "查看 APK 详情：${item.record.assetName}",
+                "权限 ${details.permissions.size} 个（危险 ${details.dangerousCount}），组件 ${details.components.size} 个（导出 ${details.exportedCount}），ABI=${details.abis.joinToString(",")}",
+            )
+            _state.update { it.copy(details = details, detailsTitle = item.record.assetName) }
+        }
+    }
+
+    fun dismissDetails() = _state.update { it.copy(details = null, detailsTitle = "") }
 
     fun deleteRecord(item: HistoryItem) {
         viewModelScope.launch {

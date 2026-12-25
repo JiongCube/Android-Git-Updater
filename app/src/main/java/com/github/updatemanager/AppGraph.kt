@@ -9,6 +9,7 @@ import com.github.updatemanager.core.download.InstallHelper
 import com.github.updatemanager.core.model.AppLogger
 import com.github.updatemanager.core.model.BackgroundCheckTrigger
 import com.github.updatemanager.core.model.DownloadRecord
+import com.github.updatemanager.core.model.HomeWidgetTrigger
 import com.github.updatemanager.core.model.MirrorSettings
 import com.github.updatemanager.core.model.TranslateEngine
 import com.github.updatemanager.core.network.GithubRepository
@@ -38,6 +39,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import com.github.updatemanager.widget.WidgetState
 import com.github.updatemanager.work.UpdateCheckScheduler
 import okhttp3.OkHttpClient
 import java.io.File
@@ -104,6 +106,8 @@ class AppGraph(context: Context) {
 
     init {
         DownloadCenter.init(downloadManager, installHelper)
+        // 首页刷新 / 后台检查上报「待更新数 + 绑定数」，同步刷新桌面小组件与快捷磁贴
+        HomeWidgetTrigger.update = { pending, bound -> WidgetState.update(appContext, pending, bound) }
         // 下载完成即归档到下载历史（记录 APK 实际版本、签名结果与文件路径），供「历史与回滚」使用
         downloadManager.onCompleted = { request, file ->
             appScope.launch {

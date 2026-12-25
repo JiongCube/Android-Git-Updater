@@ -2,6 +2,8 @@ package com.github.updatemanager.feature.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.github.updatemanager.core.apk.VersionComparator
+import com.github.updatemanager.core.apk.VersionExtractor
 import com.github.updatemanager.core.download.CachedDownloadFile
 import com.github.updatemanager.core.download.DownloadManager
 import com.github.updatemanager.core.model.AppLogger
@@ -13,8 +15,10 @@ import com.github.updatemanager.core.model.MirrorHealth
 import com.github.updatemanager.core.model.MirrorKind
 import com.github.updatemanager.core.model.MirrorProbeResult
 import com.github.updatemanager.core.model.MirrorSettings
+import com.github.updatemanager.core.model.RepoRef
 import com.github.updatemanager.core.model.ThemeConfig
 import com.github.updatemanager.core.model.TranslatorConfig
+import com.github.updatemanager.core.network.GithubRepository
 import com.github.updatemanager.core.network.MirrorRouter
 import com.github.updatemanager.core.network.MirrorSpeedTester
 import com.github.updatemanager.core.storage.AssetRuleRepository
@@ -70,6 +74,10 @@ data class SettingsUiState(
     val backupExport: String? = null,
     val busy: Boolean = false,
     val message: String? = null,
+    val appVersionName: String = "",
+    val selfUpdateChecking: Boolean = false,
+    val selfUpdateResult: String? = null,
+    val selfUpdateHasNew: Boolean = false,
 )
 
 private data class SettingsCore(
@@ -88,9 +96,11 @@ class SettingsViewModel(
     private val downloadManager: DownloadManager,
     private val logStore: LogStore,
     private val offlinePluginClient: OfflinePluginClient,
+    private val github: GithubRepository,
+    private val appVersionName: String = "",
 ) : ViewModel() {
 
-    private val _state = MutableStateFlow(SettingsUiState())
+    private val _state = MutableStateFlow(SettingsUiState(appVersionName = appVersionName))
     val state: StateFlow<SettingsUiState> = _state.asStateFlow()
 
     private val releaseCache = ReleaseCacheRepository(db)
@@ -502,6 +512,45 @@ class SettingsViewModel(
         }
     }
 
+    /** 检查本应用自身在 GitHub 仓库的最新 Release，与当前安装的 versionName 对比。 */
+    fun checkSelfUpdate() {
+        if (_state.value.selfUpdateChecking) return
+        viewModelScope.launch {
+            _state.update { it.copy(selfUpdateChecking = true, selfUpdateResult = null, selfUpdateHasNew = false) }
+            try {
+                val ref = RepoRef(SELF_OWNER, SELF_REPO)
+                val releases = github.getReleases(ref, forceRefresh = true)
+                val target = releases.firstOrNull { !it.draft }
+                if (target == null) {
+                    AppLogger.info("Update", "自身更新检查：仓库暂无 Release", "repo=${ref.fullName}")
+                    _state.update { it.copy(selfUpdateChecking = false, selfUpdateResult = "仓库还没有发布 Release（当前版本 $appVersionName）") }
+                    return@launch
+                }
+                val targetVersion = VersionExtractor.fromRelease(target.tagName, target.name)
+                val newer = targetVersion != null && appVersionName.isNotBlank() &&
+                    VersionComparator.compareVersions(targetVersion, appVersionName) > 0
+                val message = if (newer) {
+                    "发现新版本 ${targetVersion ?: target.tagName}（当前 $appVersionName）：${target.displayTitle}"
+                } else {
+                    "已是最新版本 $appVersionName（仓库最新 ${targetVersion ?: target.tagName}）"
+                }
+                AppLogger.info("Update", "自身更新检查完成", "newer=$newer，$message")
+                _state.update {
+                    it.copy(
+                        selfUpdateChecking = false,
+                        selfUpdateResult = message,
+                        selfUpdateHasNew = newer,
+                    )
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLogger.warn("Update", "自身更新检查失败", e.message)
+                _state.update { it.copy(selfUpdateChecking = false, selfUpdateResult = "检查失败：${e.message ?: "网络异常"}") }
+            }
+        }
+    }
+
     // region 缓存管理与日志
 
     fun refreshCacheStats() {
@@ -622,4 +671,10 @@ class SettingsViewModel(
     // endregion
 
     fun dismissMessage() = _state.update { it.copy(message = null) }
+
+    companion object {
+        const val SELF_OWNER = "JiongCube"
+        const val SELF_REPO = "Android-Git-Updater"
+        const val SELF_REPO_FULL_NAME = "JiongCube/Android-Git-Updater"
+    }
 }

@@ -24,6 +24,7 @@ import com.github.updatemanager.AppGraph
 import com.github.updatemanager.UpdateManagerApp
 import com.github.updatemanager.core.apk.UpdateResolver
 import com.github.updatemanager.core.model.AppLogger
+import com.github.updatemanager.core.model.HomeWidgetTrigger
 import com.github.updatemanager.core.model.RepoRefParser
 import com.github.updatemanager.core.model.UpdateStatus
 import kotlinx.coroutines.CancellationException
@@ -129,6 +130,7 @@ class BackgroundUpdateChecker(private val graph: AppGraph) {
             "后台定时检查完成",
             "发现 ${lines.size} 个可更新应用" + if (lines.isNotEmpty()) "：" + lines.joinToString("；") else "",
         )
+        HomeWidgetTrigger.notifySummary(lines.size, bindings.size)
         if (lines.isNotEmpty()) notifyUpdates(lines)
         return lines.size
     }

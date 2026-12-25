@@ -16,6 +16,7 @@ import com.github.updatemanager.core.model.AppBinding
 import com.github.updatemanager.core.model.AppLogger
 import com.github.updatemanager.core.model.DownloadProgress
 import com.github.updatemanager.core.model.DownloadStatus
+import com.github.updatemanager.core.model.HomeWidgetTrigger
 import com.github.updatemanager.core.model.InstalledApp
 import com.github.updatemanager.core.model.MirrorKind
 import com.github.updatemanager.core.model.ReleaseInfo
@@ -207,7 +208,9 @@ class HomeViewModel(
                 }
                 // 固定按应用名排序：切换预发布开关时不改变卡片位置，避免界面跳动
                 val sorted = candidates.sortedBy { it.appLabel.lowercase() }
-                AppLogger.info("Home", "检查更新完成", "绑定 ${bindings.size} 个应用，可更新 ${sorted.count { it.status == UpdateStatus.UPDATE_AVAILABLE || it.status == UpdateStatus.PRERELEASE_AVAILABLE }} 个，已跳过 ${sorted.count { it.status == UpdateStatus.SKIPPED }} 个${if (firstError != null) "，部分失败：$firstError" else ""}")
+                val pending = sorted.count { it.status == UpdateStatus.UPDATE_AVAILABLE || it.status == UpdateStatus.PRERELEASE_AVAILABLE }
+                AppLogger.info("Home", "检查更新完成", "绑定 ${bindings.size} 个应用，可更新 $pending 个，已跳过 ${sorted.count { it.status == UpdateStatus.SKIPPED }} 个${if (firstError != null) "，部分失败：$firstError" else ""}")
+                HomeWidgetTrigger.notifySummary(pending, bindings.size)
                 _state.update {
                     it.copy(
                         candidates = sorted,
