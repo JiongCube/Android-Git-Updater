@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -334,6 +335,8 @@ fun HomeRoute(
                             onUnskip = { viewModel.unskipVersion(candidate) },
                             onShowNotes = { notesCandidate = candidate },
                             prereleaseEnabled = !state.refreshing,
+                            checking = candidate.packageName in state.checkingPackages,
+                            onRecheck = { viewModel.checkSingle(candidate) },
                         )
                     }
                 }
@@ -711,6 +714,8 @@ private fun UpdateCard(
     onUnskip: () -> Unit,
     onShowNotes: () -> Unit,
     prereleaseEnabled: Boolean,
+    checking: Boolean,
+    onRecheck: () -> Unit,
 ) {
     if (candidate.trackOnly) {
         TrackOnlyCard(
@@ -721,6 +726,8 @@ private fun UpdateCard(
             onTogglePrerelease = onTogglePrerelease,
             onShowNotes = onShowNotes,
             prereleaseEnabled = prereleaseEnabled,
+            checking = checking,
+            onRecheck = onRecheck,
         )
         return
     }
@@ -750,6 +757,13 @@ private fun UpdateCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+            }
+            IconButton(onClick = onRecheck, enabled = !checking) {
+                if (checking) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Filled.Refresh, contentDescription = "单独检查更新", tint = MaterialTheme.colorScheme.primary)
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -814,6 +828,7 @@ private fun UpdateCard(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
+            GlassTextButton(if (checking) "检查中…" else "检查更新", onRecheck, enabled = !checking)
             if (candidate.releaseBody.isNotBlank()) {
                 GlassTextButton("更新内容", onShowNotes)
             }
@@ -860,6 +875,8 @@ private fun TrackOnlyCard(
     onTogglePrerelease: () -> Unit,
     onShowNotes: () -> Unit,
     prereleaseEnabled: Boolean,
+    checking: Boolean,
+    onRecheck: () -> Unit,
 ) {
     GlassCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -893,6 +910,13 @@ private fun TrackOnlyCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            IconButton(onClick = onRecheck, enabled = !checking) {
+                if (checking) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Filled.Refresh, contentDescription = "单独检查更新", tint = MaterialTheme.colorScheme.primary)
+                }
+            }
         }
         Spacer(Modifier.height(8.dp))
         val latest = buildString {
@@ -921,6 +945,7 @@ private fun TrackOnlyCard(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
+            GlassTextButton(if (checking) "检查中…" else "检查更新", onRecheck, enabled = !checking)
             if (candidate.releaseBody.isNotBlank()) {
                 GlassTextButton("更新内容", onShowNotes)
             }

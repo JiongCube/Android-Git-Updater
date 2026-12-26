@@ -31,7 +31,7 @@ sealed interface AuthMode {
     @Serializable
     data class Pat(val token: String) : AuthMode
 
-    /** 预留接口：当前版本不实现 Device Flow，不内置 clientId。 */
+    /** GitHub OAuth App 的 Device Flow（无 Client Secret，使用设备码在浏览器中授权）。 */
     @Serializable
     data class OAuthDeviceFlow(val clientId: String) : AuthMode
 }

@@ -17,7 +17,7 @@ class PluginInfoActivity : Activity() {
         val versionName = runCatching {
             @Suppress("DEPRECATION")
             packageManager.getPackageInfo(packageName, 0).versionName
-        }.getOrNull() ?: "1.0.0"
+        }.getOrNull() ?: "1.1.0"
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -58,7 +58,7 @@ class PluginInfoActivity : Activity() {
             14f, 0xFF475069.toInt(), topDp = 16,
         )
         addText(
-            "提示\n这是离线术语/短语翻译（覆盖 Release 更新日志常见用语）；完整句子的专业翻译仍建议在主应用配置 Azure、Google Cloud Translation 或自定义端点。若需更高精度离线模型，后续可替换本插件引擎而无需改动主应用。",
+            "提示\n这是离线术语/短语与常见句式翻译（覆盖 Release 更新日志常见用语，保留 Markdown、代码块、链接与版本号）；完整长句的专业翻译仍建议在主应用配置 Azure、Google Cloud Translation 或自定义端点。",
             14f, 0xFF475069.toInt(), topDp = 16,
         )
 

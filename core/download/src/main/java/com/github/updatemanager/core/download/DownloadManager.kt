@@ -340,7 +340,7 @@ class DownloadManager(
                 var downloaded = if (append) existing else 0L
                 out.use { fos ->
                     body.byteStream().use { input ->
-                        val buffer = ByteArray(64 * 1024)
+                        val buffer = ByteArray(128 * 1024)
                         var lastEmit = 0L
                         var windowStart = clock()
                         var windowBytes = 0L
@@ -519,8 +519,8 @@ class DownloadManager(
 
     companion object {
         private const val EMIT_INTERVAL_MS = 200L
-        private const val MAX_RACE_CANDIDATES = 4
-        private const val PROBE_TIMEOUT_SECONDS = 6L
+        private const val MAX_RACE_CANDIDATES = 5
+        private const val PROBE_TIMEOUT_SECONDS = 5L
     }
 }
 

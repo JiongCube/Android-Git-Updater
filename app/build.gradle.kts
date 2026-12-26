@@ -11,8 +11,8 @@ android {
         applicationId = "com.github.updatemanager"
         minSdk = 26
         targetSdk = 36
-        versionCode = 12
-        versionName = "0.11.0-p10"
+        versionCode = 13
+        versionName = "0.12.0-p11"
     }
 
     buildTypes {

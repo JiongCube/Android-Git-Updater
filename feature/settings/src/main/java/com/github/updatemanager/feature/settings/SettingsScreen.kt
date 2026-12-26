@@ -653,11 +653,22 @@ private fun ThemeSection(state: SettingsUiState, viewModel: SettingsViewModel) {
 @Composable
 private fun AuthSection(state: SettingsUiState, viewModel: SettingsViewModel) {
     var patInput by remember { mutableStateOf("") }
+    var clientIdInput by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    LaunchedEffect(state.oauthClientId) {
+        if (clientIdInput.isBlank() && state.oauthClientId.isNotBlank()) clientIdInput = state.oauthClientId
+    }
+    val authStatus = when {
+        state.hasPat -> "已配置 PAT（${state.patHint}）"
+        state.hasOAuth -> "已通过 OAuth 登录（${state.oauthHint}）"
+        else -> "匿名访问（60 次/小时）"
+    }
     GlassCard {
-        SectionTitle("GitHub 认证", "匿名 60 次/小时 · PAT 5000 次/小时")
+        SectionTitle("GitHub 认证", "匿名 60 次/小时 · PAT / OAuth 5000 次/小时")
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "当前状态：${if (state.hasPat) "已配置 PAT（${state.patHint}）" else "匿名访问（${state.patHint}）"}",
+            text = "当前状态：$authStatus",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -676,9 +687,111 @@ private fun AuthSection(state: SettingsUiState, viewModel: SettingsViewModel) {
             }, enabled = patInput.isNotBlank())
             GlassButton("清除 PAT", viewModel::clearPat, enabled = state.hasPat, primary = false)
         }
-        Spacer(Modifier.height(6.dp))
+
+        Spacer(Modifier.height(14.dp))
         Text(
-            "Token 通过 Android Keystore 加密保存，不写入日志、JSON 备份与系统备份。OAuth Device Flow 仅保留 AuthProvider 接口，当前版本不实现。",
+            "OAuth 设备码登录",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "在 GitHub 创建 OAuth App 并勾选 Enable Device Flow，把 Client ID 填到下方，点击登录后到浏览器输入验证码即可，无需 Client Secret。OAuth 令牌仅申请 read:user，用于公开仓库；需要访问私有仓库请改用 PAT。",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        GlassTextField(
+            value = clientIdInput,
+            onValueChange = { clientIdInput = it.trim() },
+            placeholder = "OAuth App Client ID（如 Ov23li...）",
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(8.dp))
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            GlassButton(
+                text = if (state.oauthPending) "等待授权…" else "OAuth 一键登录",
+                onClick = { viewModel.startOAuthLogin(clientIdInput) },
+                enabled = clientIdInput.isNotBlank() && !state.oauthPending,
+            )
+            GlassButton("退出 OAuth 登录", viewModel::logoutOAuth, enabled = state.hasOAuth && !state.oauthPending, primary = false)
+            if (state.oauthPending) {
+                GlassTextButton("取消登录", viewModel::cancelOAuthLogin)
+            }
+        }
+        val device = state.oauthDevice
+        if (device != null) {
+            Spacer(Modifier.height(8.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
+                    .padding(12.dp),
+            ) {
+                Text(
+                    "在浏览器打开 GitHub，并输入以下验证码",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = device.userCode,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = device.statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                val minutesLeft = ((device.expiresAt - System.currentTimeMillis()) / 60000L).coerceAtLeast(1L)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "验证码约 $minutesLeft 分钟内有效",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    GlassButton("打开授权页", {
+                        val uri = device.verificationUriComplete?.takeIf { it.isNotBlank() } ?: device.verificationUri
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(uri)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }.onFailure { Toast.makeText(context, "无法打开浏览器，请手动访问 ${device.verificationUri}", Toast.LENGTH_LONG).show() }
+                    })
+                    GlassButton("复制验证码", {
+                        clipboard.setText(AnnotatedString(device.userCode))
+                        Toast.makeText(context, "验证码已复制", Toast.LENGTH_SHORT).show()
+                    }, primary = false)
+                }
+                if (state.oauthPending) {
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+        val oauthError = state.oauthError
+        if (!oauthError.isNullOrBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "OAuth 登录失败：$oauthError",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "Token 通过 Android Keystore 加密保存，不写入日志、JSON 备份与系统备份；认证信息只会发送给 GitHub 官方 api.github.com，不会发送给第三方加速镜像。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -694,7 +807,13 @@ private fun MirrorSection(state: SettingsUiState, viewModel: SettingsViewModel) 
     val context = LocalContext.current
 
     GlassCard {
-        SectionTitle("多镜像管理", "API / 网页 / Release 资产三类独立配置，官方优先 + 失败自动切换")
+        SectionTitle("多镜像管理", "API / 网页 / Release 资产三类独立配置，官方优先 + 慢响应自动并行竞速 + 失败切换")
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "国内加速：首选端点超过 800ms 未返回时自动并行启动镜像竞速，采用最快响应；下载前并行探测并优先最快线路。认证令牌只发送给官方 api.github.com，绝不发给镜像。",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             MirrorKind.entries.forEach { item ->

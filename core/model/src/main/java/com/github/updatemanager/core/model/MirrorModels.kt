@@ -57,11 +57,25 @@ data class MirrorSettings(
                 priority = 10,
             ),
             MirrorConfig(
+                id = "asset-ghproxy-org",
+                name = "gh-proxy.org",
+                kind = MirrorKind.ASSET,
+                template = "https://gh-proxy.org/{url}",
+                priority = 15,
+            ),
+            MirrorConfig(
                 id = "asset-ghfast",
                 name = "ghfast.top",
                 kind = MirrorKind.ASSET,
                 template = "https://ghfast.top/{url}",
                 priority = 20,
+            ),
+            MirrorConfig(
+                id = "asset-ghproxy-vip",
+                name = "ghproxy.vip",
+                kind = MirrorKind.ASSET,
+                template = "https://ghproxy.vip/{url}",
+                priority = 25,
             ),
             MirrorConfig(
                 id = "asset-ghproxy-net",
@@ -78,12 +92,32 @@ data class MirrorSettings(
                 priority = 10,
             ),
             MirrorConfig(
-                id = "api-ghproxy",
-                name = "gh-proxy.com (API 转发，实验性)",
+                id = "web-ghproxy-org",
+                name = "gh-proxy.org",
+                kind = MirrorKind.WEB,
+                template = "https://gh-proxy.org/{url}",
+                priority = 15,
+            ),
+            MirrorConfig(
+                id = "api-gh-proxy-com",
+                name = "gh-proxy.com（API 加速）",
                 kind = MirrorKind.API,
                 template = "https://gh-proxy.com/{url}",
-                enabled = false,
                 priority = 50,
+            ),
+            MirrorConfig(
+                id = "api-gh-proxy-org",
+                name = "gh-proxy.org（API 加速）",
+                kind = MirrorKind.API,
+                template = "https://gh-proxy.org/{url}",
+                priority = 55,
+            ),
+            MirrorConfig(
+                id = "api-gh-proxy-vip",
+                name = "ghproxy.vip（API 加速）",
+                kind = MirrorKind.API,
+                template = "https://ghproxy.vip/{url}",
+                priority = 60,
             ),
         )
     }
