@@ -309,9 +309,10 @@ class SettingsViewModel(
         secureStore.putString(SecureStore.KEY_PAT, value.ifBlank { null })
         if (value.isNotBlank()) {
             val hadOAuth = !secureStore.getString(SecureStore.KEY_OAUTH_TOKEN).isNullOrBlank()
-            if (hadOAuth) secureStore.remove(SecureStore.KEY_OAUTH_TOKEN)
+            secureStore.clearOAuthSession()
             oauthJob?.cancel()
             _state.update { it.copy(oauthDevice = null, oauthPending = false, oauthError = null) }
+            if (hadOAuth) AppLogger.info("Auth", "已保存 PAT，OAuth 会话已清除")
         }
         refreshSecrets()
         val oauthActive = !secureStore.getString(SecureStore.KEY_OAUTH_TOKEN).isNullOrBlank()
@@ -352,7 +353,7 @@ class SettingsViewModel(
         oauthJob = viewModelScope.launch {
             _state.update { it.copy(oauthPending = true, oauthError = null, oauthDevice = null) }
             try {
-                val device = oauthClient.requestDeviceCode(clientId, scope = "read:user")
+                val device = oauthClient.requestDeviceCode(clientId)
                 secureStore.putString(SecureStore.KEY_OAUTH_CLIENT_ID, clientId)
                 var interval = device.interval.coerceIn(5, 60)
                 val expiresAt = System.currentTimeMillis() + device.expiresIn.coerceAtLeast(60) * 1000L
@@ -384,18 +385,37 @@ class SettingsViewModel(
                     delay(interval * 1000L)
                     when (val result = oauthClient.pollAccessToken(clientId, device.deviceCode)) {
                         is OAuthPollResult.Success -> {
-                            secureStore.putString(SecureStore.KEY_OAUTH_TOKEN, result.accessToken)
+                            secureStore.saveOAuthSession(
+                                accessToken = result.accessToken,
+                                refreshToken = result.refreshToken,
+                                expiresInSeconds = result.expiresInSeconds,
+                                refreshExpiresInSeconds = result.refreshTokenExpiresInSeconds,
+                            )
                             secureStore.putString(SecureStore.KEY_PAT, null)
                             refreshSecrets()
+                            val autoRenew = !result.refreshToken.isNullOrBlank()
                             _state.update {
                                 it.copy(
                                     oauthPending = false,
                                     oauthDevice = null,
                                     oauthError = null,
-                                    message = "OAuth 登录成功，已切换为 OAuth 令牌认证",
+                                    message = if (autoRenew) {
+                                        "OAuth 登录成功，已开启访问令牌自动续期"
+                                    } else {
+                                        "OAuth 登录成功，已切换为 OAuth 令牌认证"
+                                    },
                                 )
                             }
-                            AppLogger.info("Auth", "OAuth 登录成功", "scope=${result.scope.ifBlank { "-" }}，令牌已加密保存")
+                            AppLogger.info(
+                                "Auth",
+                                "OAuth 登录成功",
+                                buildString {
+                                    append("scope=${result.scope.ifBlank { "-" }}")
+                                    if (autoRenew) append("，已保存刷新令牌（自动续期）")
+                                    val expires = result.expiresInSeconds
+                                    if (expires != null) append("，访问令牌有效期 ${expires / 3600} 小时")
+                                },
+                            )
                             return@launch
                         }
                         is OAuthPollResult.Pending -> {
@@ -466,7 +486,7 @@ class SettingsViewModel(
     }
 
     fun logoutOAuth() {
-        secureStore.remove(SecureStore.KEY_OAUTH_TOKEN)
+        secureStore.clearOAuthSession()
         oauthJob?.cancel()
         refreshSecrets()
         _state.update { it.copy(message = "已退出 OAuth 登录", oauthDevice = null, oauthPending = false, oauthError = null) }

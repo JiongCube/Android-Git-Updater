@@ -4,6 +4,7 @@ import android.content.Context
 import com.github.updatemanager.core.model.MirrorSettings
 import com.jakewharton.retrofit2.converter.kotlinx.serialization.asConverterFactory
 import kotlinx.serialization.json.Json
+import okhttp3.Authenticator
 import okhttp3.Cache
 import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
@@ -22,9 +23,13 @@ object NetworkFactory {
         encodeDefaults = true
     }
 
-    fun createOkHttpClient(context: Context, tokenProvider: GitHubTokenProvider): OkHttpClient {
+    fun createOkHttpClient(
+        context: Context,
+        tokenProvider: GitHubTokenProvider,
+        authenticator: Authenticator? = null,
+    ): OkHttpClient {
         val cacheDir = File(context.cacheDir, "github_http_cache")
-        return OkHttpClient.Builder()
+        val builder = OkHttpClient.Builder()
             .cache(Cache(cacheDir, 32L * 1024 * 1024))
             // 复用连接池 + HTTP/2 多路复用，减少国内高延迟链路上的握手次数
             .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
@@ -36,7 +41,8 @@ object NetworkFactory {
             .followRedirects(true)
             .followSslRedirects(true)
             .addInterceptor(AuthInterceptor(tokenProvider))
-            .build()
+        if (authenticator != null) builder.authenticator(authenticator)
+        return builder.build()
     }
 
     fun createApi(client: OkHttpClient): GitHubApi {

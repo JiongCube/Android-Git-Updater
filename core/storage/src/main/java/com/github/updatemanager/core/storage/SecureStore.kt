@@ -42,10 +42,43 @@ class SecureStore(context: Context) {
 
     fun has(key: String): Boolean = !getString(key).isNullOrBlank()
 
+    /** 保存 OAuth 登录会话（访问令牌 + 可选的刷新令牌与过期时间；过期时间为空表示长期有效）。 */
+    fun saveOAuthSession(
+        accessToken: String,
+        refreshToken: String?,
+        expiresInSeconds: Long?,
+        refreshExpiresInSeconds: Long?,
+    ) {
+        val now = System.currentTimeMillis()
+        putString(KEY_OAUTH_TOKEN, accessToken)
+        putString(KEY_OAUTH_REFRESH_TOKEN, refreshToken)
+        if (expiresInSeconds != null && expiresInSeconds > 0) {
+            putString(KEY_OAUTH_EXPIRES_AT, (now + expiresInSeconds * 1000L).toString())
+        } else {
+            remove(KEY_OAUTH_EXPIRES_AT)
+        }
+        if (refreshExpiresInSeconds != null && refreshExpiresInSeconds > 0) {
+            putString(KEY_OAUTH_REFRESH_EXPIRES_AT, (now + refreshExpiresInSeconds * 1000L).toString())
+        } else {
+            remove(KEY_OAUTH_REFRESH_EXPIRES_AT)
+        }
+    }
+
+    /** 清除 OAuth 访问令牌、刷新令牌及过期时间（保留 Client ID 方便下次登录）。 */
+    fun clearOAuthSession() {
+        remove(KEY_OAUTH_TOKEN)
+        remove(KEY_OAUTH_REFRESH_TOKEN)
+        remove(KEY_OAUTH_EXPIRES_AT)
+        remove(KEY_OAUTH_REFRESH_EXPIRES_AT)
+    }
+
     companion object {
         private const val FILE_NAME = "secure_store"
         const val KEY_PAT = "github_pat"
         const val KEY_OAUTH_TOKEN = "github_oauth_token"
+        const val KEY_OAUTH_REFRESH_TOKEN = "github_oauth_refresh_token"
+        const val KEY_OAUTH_EXPIRES_AT = "github_oauth_expires_at"
+        const val KEY_OAUTH_REFRESH_EXPIRES_AT = "github_oauth_refresh_expires_at"
         const val KEY_OAUTH_CLIENT_ID = "github_oauth_client_id"
         const val KEY_AZURE_KEY = "azure_translator_key"
         const val KEY_CUSTOM_API_KEY = "custom_translate_key"
