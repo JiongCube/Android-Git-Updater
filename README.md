@@ -103,6 +103,8 @@
 | `github-update-manager-<版本>-debug.apk` | 主应用（必须安装） |
 | `github-update-manager-offline-translate-plugin-<版本>-debug.apk` | 离线翻译插件（可选；不安装不影响主应用） |
 
+> APK 构建产物仅通过 **Releases 附件**发布，不再提交到源码仓库（`dist/` 目录已加入 `.gitignore`）。如需历史版本，请前往 Releases 页面查找对应附件。
+
 - 系统要求：Android 8.0+（API 26+），推荐 Android 13+ 以获得完整液态玻璃效果。
 - 安装后请按引导授予通知、安装未知应用权限，并允许读取已安装应用列表。
 - 当前为 debug 签名构建，适合侧载测试与个人使用；如自行构建 release，请配置自己的签名。
