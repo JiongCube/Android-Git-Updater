@@ -697,7 +697,7 @@ private fun AuthSection(state: SettingsUiState, viewModel: SettingsViewModel) {
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            "在 GitHub 创建 OAuth App 并勾选 Enable Device Flow，把 Client ID 填到下方，点击登录后到浏览器输入验证码即可，无需 Client Secret。OAuth 令牌仅申请 read:user，用于公开仓库；需要访问私有仓库请改用 PAT。",
+            "在 GitHub 创建 GitHub 应用（或 OAuth App），勾选「启用设备流 / Enable Device Flow」，给存储库授予「内容」只读（如需查看 Issues 再给「议题」只读），把 Client ID 填到下方，点击登录后到浏览器输入验证码即可，无需 Client Secret。GitHub 应用默认的 8 小时访问令牌会自动用刷新令牌续期；未勾选令牌过期时为长期有效。访问私有仓库请改用 PAT。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -705,7 +705,7 @@ private fun AuthSection(state: SettingsUiState, viewModel: SettingsViewModel) {
         GlassTextField(
             value = clientIdInput,
             onValueChange = { clientIdInput = it.trim() },
-            placeholder = "OAuth App Client ID（如 Ov23li...）",
+            placeholder = "Client ID（Iv23li… 或 Ov23li…）",
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(8.dp))
@@ -791,7 +791,7 @@ private fun AuthSection(state: SettingsUiState, viewModel: SettingsViewModel) {
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            "Token 通过 Android Keystore 加密保存，不写入日志、JSON 备份与系统备份；认证信息只会发送给 GitHub 官方 api.github.com，不会发送给第三方加速镜像。",
+            "访问令牌、刷新令牌与 Client ID 通过 Android Keystore 加密保存，不写入日志、JSON 备份与系统备份；访问令牌会在过期前 5 分钟自动续期，认证信息只发送给 GitHub 官方 api.github.com，不会发送给第三方加速镜像。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

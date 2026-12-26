@@ -5,7 +5,7 @@
 [![Platform](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)](https://developer.android.com)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4.20-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Compose](https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4?logo=jetpackcompose&logoColor=white)](https://developer.android.com/jetpack/compose)
-[![Version](https://img.shields.io/badge/Version-0.12.0--p11-blue)](https://github.com/JiongCube/Android-Git-Updater/releases)
+[![Version](https://img.shields.io/badge/Version-0.12.0--p12-blue)](https://github.com/JiongCube/Android-Git-Updater/releases)
 [![Min SDK](https://img.shields.io/badge/minSdk-26-important)](https://developer.android.com)
 
 ---
@@ -110,46 +110,58 @@
 
 ## OAuth 登录配置教程
 
-应用支持 **GitHub OAuth App 的 Device Flow（设备码流程）**，不需要 `Client Secret`，也不需要配置回调地址接收验证码。你只需要在 GitHub 创建一个 OAuth App 并启用 Device Flow，然后把 **Client ID** 填进应用即可。
+应用同时支持 **GitHub 应用（GitHub App，推荐）** 与 **OAuth App** 的 Device Flow（设备码流程）：不需要 `Client Secret`，也不需要配置回调地址接收验证码。你只需要在 GitHub 创建应用、启用设备流，然后把 **Client ID** 填进应用即可。
 
-### 第一步：创建 OAuth App
+### 方式一：GitHub 应用（推荐，对应新版「创建 GitHub 应用」页面）
 
-1. 打开 GitHub 右上角头像 → **Settings**。
-2. 左侧最下方 **Developer settings** → **OAuth Apps** → **New OAuth App**（也可直接访问 <https://github.com/settings/developers>）。
-3. 按下表填写：
+1. 打开 <https://github.com/settings/apps/new>（GitHub **Settings → Developer settings → GitHub Apps → New GitHub App**）。
+2. 按下表逐项填写：
 
-   | 字段 | 填写内容 |
+   | 页面字段 | 填写内容 |
    | --- | --- |
-   | Application name | 任意名称，例如 `GitHub Update Manager` |
-   | Homepage URL | 任意有效地址，例如 `https://github.com/JiongCube/Android-Git-Updater` |
-   | Application description | 可选 |
-   | Authorization callback URL | 设备流不会回调，必填项填 `http://localhost` 即可 |
+   | GitHub 应用名称 `*` | 任意名称，例如 `GitHub Update Manager`（被占用就加个后缀） |
+   | 描述 | 可留空或随意填写 |
+   | 首页网址 `*` | `https://github.com/JiongCube/Android-Git-Updater` |
+   | 识别和授权用户 → 重定向 URI | **留空**（设备流不使用回调；若页面强制必填，填 `http://localhost`） |
+   | 允许通配符匹配 | 不勾选 |
+   | 用户授权令牌过期 | 保持勾选即可（推荐；应用会自动用刷新令牌续期）；取消勾选则获得不过期的长期令牌 |
+   | 安装过程中请求用户授权（OAuth） | 不勾选 |
+   | 启用设备流 | **必须勾选** |
+   | 安装后 → 设置网址 | 留空 |
+   | Webhook → 活动 | **取消勾选**（否则 Webhook URL 会变为必填，本应用不需要 Webhook） |
+   | Webhook URL / 秘密 | 保持留空 |
+   | 权限 → 存储库权限 | 展开后把「内容 / Contents」设为 **只读**；需要使用应用内 Issues 页签再把「议题 / Issues」设为 **只读**；「元数据 / Metadata」会自动为只读 |
+   | 权限 → 账户 / 组织 / 企业权限 | 不需要设置 |
+   | 订阅活动 | 全部不勾选 |
+   | 这个 GitHub 应用可以安装在哪里 | 选择 **仅此账户**（推荐） |
 
-4. 点击 **Register application**。
-5. 进入刚创建的应用详情页，找到 **Enable Device Flow**，**勾选并点击 Update application 保存**（如果找不到该选项，先确认页面已完全加载或重新进入应用设置页）。
-6. 复制页面上的 **Client ID**（通常以 `Ov23li` 开头）。
+3. 点击 **创建 GitHub 应用**。
+4. 创建后进入该应用的设置页，复制 **客户端 ID（Client ID）**（通常以 `Iv23li` 等开头）。**不要生成或保存 Client Secret**，也不需要把应用安装到仓库；设备流不需要 Secret。
+5. 打开 App → **设置 → GitHub 认证**，把 Client ID 粘贴到 OAuth 输入框，点击 **OAuth 一键登录**。
+6. 应用会显示形如 `XXXX-XXXX` 的 **验证码** 并自动轮询授权状态：
+   - 点击 **打开授权页**（跳转 GitHub 设备授权页），或手动打开 <https://github.com/login/device>；
+   - 点击 **复制验证码** 后粘贴并继续；
+   - 登录 GitHub 账号并点击 **Authorize** 授权。
+7. 回到应用后会自动完成登录，状态变为「已通过 OAuth 登录」。
 
-> 注意：只需要 **Client ID**，不需要生成或复制 **Client Secret**。Client Secret 不要填进任何移动端应用，也不要发给别人，设备码流程完全不需要它。
+> 说明：GitHub 应用的权限由注册页设置的细粒度权限决定，不再通过 `scope` 申请；如果之后修改了权限，可能需要在 GitHub 的 **Settings → Applications** 中重新批准该应用。读取私有仓库仍建议使用 PAT，细粒度 PAT 只需给目标仓库 `Contents: Read-only`。
 
-### 第二步：在应用中登录
+### 方式二：OAuth App（经典页面）
 
-1. 打开应用 → 右上角齿轮 **设置** → **GitHub 认证**。
-2. 在「OAuth App Client ID」输入框粘贴刚才复制的 **Client ID**。
-3. 点击 **OAuth 一键登录**。
-4. 应用会显示一个形如 `XXXX-XXXX` 的 **验证码**，并自动开始轮询授权状态：
-   - 点击 **打开授权页**（自动跳转 GitHub 设备授权页面），或手动在浏览器打开 <https://github.com/login/device>；
-   - 输入或点击 **复制验证码** 后粘贴；
-   - 登录你的 GitHub 账号并点击 **Authorize** 授权。
-5. 回到应用（无需手动点确认，轮询会自动完成），状态变为「已通过 OAuth 登录」，此后 API 请求以 5000 次/小时额度认证。
+1. GitHub **Settings → Developer settings → OAuth Apps → New OAuth App**（<https://github.com/settings/developers>）。
+2. 填写 Application name、Homepage URL（如仓库地址）、Authorization callback URL 填 `http://localhost`，点击 **Register application**。
+3. 进入应用详情页，勾选 **Enable Device Flow** 并点击 **Update application** 保存。
+4. 复制页面上的 **Client ID**（如 `Ov23li...` / `Iv1...`），粘贴到应用内登录即可。
+5. 如果该 OAuth App 开启了访问令牌过期，刷新令牌需要 `Client Secret`，本应用不保存 Secret；遇到这种情况建议直接使用上面的 GitHub 应用，或关闭 OAuth App 的令牌过期。
 
-### 权限范围与注意事项
+### 令牌过期与自动续期
 
-- 应用只申请 `read:user` 权限；公开仓库的 Release、README、Issues 等读取本身不需要额外 scope。
-- **OAuth 令牌适用于公开仓库**。如果你需要绑定私有仓库，请改用 PAT（细粒度 PAT 只需给目标仓库 `Contents: Read-only` 即可）。
-- OAuth 登录成功后会替换掉旧的 PAT（两者不会同时生效）；也可以随时点击 **退出 OAuth 登录**。
-- 令牌保存在 Android Keystore 加密存储中，不写入日志、JSON 备份或系统备份。
-- 终端设备码默认 15 分钟内有效；过期或拒绝授权后重新点击登录即可。
-- 官方文档参考：[Authorizing OAuth apps — Device flow](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#device-flow)。
+- GitHub 应用默认访问令牌有效期 **8 小时**，刷新令牌 **6 个月**；应用会在访问令牌过期前 **5 分钟**自动续期，并在收到 401 时强制刷新重试一次，无需手动操作。
+- 若刷新令牌失效或被撤销，应用会清除本地 OAuth 会话并回退匿名访问，重新点击「OAuth 一键登录」即可。
+- 若创建时取消勾选「用户授权令牌过期」，则直接使用长期访问令牌。
+- 令牌（访问令牌、刷新令牌、Client ID）保存于 Android Keystore 加密存储，不写入日志、JSON 备份或系统备份，且只发送给 `api.github.com`。
+- 设备码默认 15 分钟有效；过期或被拒绝授权后重新发起即可。
+- 官方文档：[GitHub App 设备流](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app)、[OAuth App 设备流](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#device-flow)。
 
 ### 备选：使用 PAT
 
@@ -288,13 +300,13 @@ export ANDROID_HOME=/opt/android-sdk   # 按本机 SDK 路径修改
 <details>
 <summary><b>OAuth 登录提示 device_flow_disabled 或拿不到设备码？</b></summary>
 
-回到 GitHub OAuth App 设置页，确认已勾选 **Enable Device Flow** 并点击 **Update application** 保存；修改后稍等片刻再重试。Client ID 需要完整复制（通常以 `Ov23li` 开头）。
+回到 GitHub 应用/OAuth App 设置页，确认已勾选 **启用设备流 / Enable Device Flow** 并保存；修改后稍等片刻再重试。Client ID 需要完整复制（GitHub 应用常以 `Iv23li` 开头，格式不限）。
 </details>
 
 <details>
 <summary><b>提示 401 / 403 或 API 限额？</b></summary>
 
-匿名访问限制为 60 次/小时。请配置 PAT 或 OAuth 登录（5000 次/小时）。若 PAT 返回 401，检查令牌是否过期、是否完整；私有仓库需要 PAT 且具备对应权限，OAuth 仅申请了 `read:user`。
+匿名访问限制为 60 次/小时。请配置 PAT 或 OAuth 登录（5000 次/小时）。若 PAT 返回 401，检查令牌是否过期、是否完整；私有仓库需要 PAT 且具备对应权限。若 GitHub 应用返回 403，检查应用设置里是否授予了「内容 / Contents」只读（以及「议题 / Issues」只读），修改权限后到 GitHub **Settings → Applications** 重新批准；OAuth 令牌过期会自动续期，刷新令牌失效时重新登录即可。
 </details>
 
 <details>

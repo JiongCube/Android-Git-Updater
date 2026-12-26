@@ -19,6 +19,7 @@ import com.github.updatemanager.core.model.MirrorSettings
 import com.github.updatemanager.core.model.PackageEventBus
 import com.github.updatemanager.core.model.TranslateEngine
 import com.github.updatemanager.core.network.GithubRepository
+import com.github.updatemanager.core.network.GitHubOAuthClient
 import com.github.updatemanager.core.network.GitHubTokenProvider
 import com.github.updatemanager.core.network.MirrorRouter
 import com.github.updatemanager.core.network.NetworkFactory
@@ -44,8 +45,10 @@ import com.github.updatemanager.core.translate.TranslationManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.github.updatemanager.widget.WidgetState
 import com.github.updatemanager.work.UpdateCheckScheduler
@@ -69,11 +72,13 @@ class AppGraph(context: Context) {
     val logStore = LogStore(appContext).also { it.initialize() }
     val mirrorRouter = MirrorRouter(MirrorSettings())
 
-    private val tokenProvider = GitHubTokenProvider {
-        secureStore.getString(SecureStore.KEY_PAT)?.takeIf { it.isNotBlank() }
-            ?: secureStore.getString(SecureStore.KEY_OAUTH_TOKEN)?.takeIf { it.isNotBlank() }
-    }
-    private val githubClient = NetworkFactory.createOkHttpClient(appContext, tokenProvider)
+    private val oauthSession = OAuthSession(secureStore, GitHubOAuthClient())
+    private val tokenProvider = GitHubTokenProvider { oauthSession.currentToken() }
+    private val githubClient = NetworkFactory.createOkHttpClient(
+        appContext,
+        tokenProvider,
+        authenticator = OAuthAuthenticator(oauthSession),
+    )
 
     val releaseCache = ReleaseCacheRepository(database)
     val github: GithubRepository = NetworkFactory.createRepository(githubClient, mirrorRouter, releaseCache)
@@ -271,6 +276,14 @@ class AppGraph(context: Context) {
             }
         }
         BackgroundCheckTrigger.runNow = { updateCheckScheduler.enqueueOneTimeNow() }
+        // OAuth 令牌定时检查：过期前 5 分钟自动用 refresh_token 续期（无刷新令牌时立即返回）
+        appScope.launch {
+            while (isActive) {
+                runCatching { oauthSession.refreshIfNeeded() }
+                    .onFailure { AppLogger.warn("Auth", "OAuth 定时续期检查异常", it.message) }
+                delay(60_000L)
+            }
+        }
         // 后台定时检查：开关/间隔变化时重新调度 WorkManager 唯一周期任务
         appScope.launch {
             combine(
