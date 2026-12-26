@@ -5,7 +5,7 @@
 [![Platform](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)](https://developer.android.com)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4.20-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![Compose](https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4?logo=jetpackcompose&logoColor=white)](https://developer.android.com/jetpack/compose)
-[![Version](https://img.shields.io/badge/Version-0.12.0--p12-blue)](https://github.com/JiongCube/Android-Git-Updater/releases)
+[![Version](https://img.shields.io/badge/Version-1.0.0-blue)](https://github.com/JiongCube/Android-Git-Updater/releases)
 [![Min SDK](https://img.shields.io/badge/minSdk-26-important)](https://developer.android.com)
 
 ---
@@ -74,10 +74,11 @@
 
 ### 翻译
 
-- **多引擎翻译**：Azure AI Translator、Google Cloud Translation（v2）、任意 LibreTranslate 协议自定义端点、离线插件、ML Kit 占位（按配置自动降级）。
+- **多引擎翻译**：Azure AI Translator、Google Cloud Translation（v2）、任意 LibreTranslate 协议自定义端点、离线神经翻译（Opus-MT）、词表插件、ML Kit 占位（按配置自动降级）。
 - **译文持久缓存**：以「原文内容 SHA-256 + 目标语言 + 引擎」为键缓存，相同内容（即使来自不同 Release）再次出现时直接复用，不联网、不消耗翻译额度。
 - **Markdown 结构保留**：代码块原样保留，长文本按段落分块翻译。
-- **离线翻译插件（独立 APK，可选）**：不声明 `INTERNET` 权限、零网络、零 GMS。内置 1000 余条更新日志术语/短语、常见句式模板与中文语序调整，保留 Markdown、代码块、链接、版本号与 issue 编号。
+- **离线神经翻译（Opus-MT en→zh，可选）**：端侧推理、零联网、零 GMS。模型为 Helsinki-NLP `opus-mt-en-zh` 的 ONNX 量化版（encoder + decoder + Unigram 分词器，合计约 114 MB），经 `onnxruntime` 在本机运行，译文自然度显著优于词表插件；从「设置 → 多途径翻译」一键下载（国内优先 `hf-mirror.com`，失败自动回退官方直连，带进度与取消、字节精确校验），未下载时自动降级到词表插件，功能不中断。
+- **离线词表插件（独立 APK，可选）**：不声明 `INTERNET` 权限、零网络、零 GMS。内置 1000 余条更新日志术语/短语、常见句式模板与中文语序调整，保留 Markdown、代码块、链接、版本号与 issue 编号。
 
 ### 其他
 
@@ -203,9 +204,10 @@
 - 点击 **测速并自动选择最快镜像** 后，将按延迟自动重排优先级，并决定每一类是否官方优先。
 - 内置镜像不可用时，可自定义模板（如 `https://your-proxy.example/{url}`），`{url}` 会替换为完整 GitHub 地址；配置可通过 JSON 复制 / 导入分享。
 
-### 5. 翻译与离线插件
+### 5. 翻译与离线引擎
 
 - 设置 → **多途径翻译**：选择首选引擎，填写 Azure / Google / 自定义端点配置；翻译结果自动缓存。
+- 设置 → **多途径翻译 → 离线神经翻译（Opus-MT）**：点击「下载模型」联网拉取约 114 MB 的端侧神经模型（可查看百分比进度、随时取消），完成后离线翻译自动优先使用神经引擎、无需改动其他设置；「删除模型」可释放空间并回落词表插件。
 - 安装独立离线插件 APK 后，可在同页看到「离线翻译插件（独立 APK）」状态，并将其设为首选或作为在线引擎失败后的离线降级。
 
 ---
@@ -251,7 +253,7 @@
 | `:core:apk` | PackageManager 扫描、APK 清单解析、签名 SHA-256、Asset 匹配打分、版本比较与更新判定 |
 | `:core:storage` | Room 数据库与迁移、DataStore 设置、Keystore 密钥存储、备份导入导出 |
 | `:core:download` | 流式下载（Range 续传、暂停 / 恢复、镜像竞速与故障转移、SHA-256 校验）、下载服务、Shizuku / 系统安装 |
-| `:core:translate` | 翻译引擎抽象、Azure / Google / LibreTranslate 实现、离线插件客户端、按内容哈希缓存与降级链 |
+| `:core:translate` | 翻译引擎抽象、Azure / Google / LibreTranslate 实现、Opus-MT 端侧神经翻译（Unigram 分词 + ONNX Runtime 推理 + 模型下载）、离线插件客户端、按内容哈希缓存与降级链 |
 | `:ui:theme` | 主题引擎、Haze 玻璃组件、Markwon 渲染、Komi 风格更新内容弹层、格式化工具 |
 | `:feature:home` | 首页：汇总、推荐、筛选搜索、应用卡片、单应用检查、批量下载、绑定弹窗、下载历史、收藏、版本变更 |
 | `:feature:detail` | 版本时间线、下载前预检、Markdown 更新日志、翻译与差异对比 |
@@ -325,9 +327,9 @@ export ANDROID_HOME=/opt/android-sdk   # 按本机 SDK 路径修改
 </details>
 
 <details>
-<summary><b>离线翻译插件没有生效？</b></summary>
+<summary><b>离线翻译没有生效？</b></summary>
 
-确认已安装插件 APK，然后在「设置 → 多途径翻译」点击「重新检测插件」并启用；离线翻译本质是术语 / 短语 + 句式模板翻译，适合更新日志，长句专业翻译建议配置在线引擎。插件无网络权限属于正常设计。
+离线翻译有两档，按优先级自动降级：①**离线神经翻译（Opus-MT）**——需先在「设置 → 多途径翻译」下载约 114 MB 的模型，就绪后优先使用、译文更自然；②**词表插件**——安装独立插件 APK 后在「设置 → 多途径翻译」点击「重新检测插件」并启用，本质是术语 / 短语 + 句式模板翻译，适合更新日志，长句专业翻译建议配置在线引擎。二者都无需网络权限，未就绪时主应用回落到在线引擎或内置占位引擎。
 </details>
 
 <details>
