@@ -119,7 +119,7 @@
 
    | 页面字段 | 填写内容 |
    | --- | --- |
-   | GitHub 应用名称 `*` | 任意名称，例如 `GitHub Update Manager`（被占用就加个后缀） |
+   | GitHub 应用名称 `*` | 任意**不以 `GitHub` 开头、不含 GitHub 商标**的名称，例如 `ReleaseRadar`（备选：`RepoPulse`、`Updraft`、`ReleaseLens`；被占用就加数字或后缀） |
    | 描述 | 可留空或随意填写 |
    | 首页网址 `*` | `https://github.com/JiongCube/Android-Git-Updater` |
    | 识别和授权用户 → 重定向 URI | **留空**（设备流不使用回调；若页面强制必填，填 `http://localhost`） |
@@ -149,7 +149,7 @@
 ### 方式二：OAuth App（经典页面）
 
 1. GitHub **Settings → Developer settings → OAuth Apps → New OAuth App**（<https://github.com/settings/developers>）。
-2. 填写 Application name、Homepage URL（如仓库地址）、Authorization callback URL 填 `http://localhost`，点击 **Register application**。
+2. 填写 Application name（如 `ReleaseRadar`，同样不要以 `GitHub` 开头）、Homepage URL（如仓库地址）、Authorization callback URL 填 `http://localhost`，点击 **Register application**。
 3. 进入应用详情页，勾选 **Enable Device Flow** 并点击 **Update application** 保存。
 4. 复制页面上的 **Client ID**（如 `Ov23li...` / `Iv1...`），粘贴到应用内登录即可。
 5. 如果该 OAuth App 开启了访问令牌过期，刷新令牌需要 `Client Secret`，本应用不保存 Secret；遇到这种情况建议直接使用上面的 GitHub 应用，或关闭 OAuth App 的令牌过期。
