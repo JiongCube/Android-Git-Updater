@@ -12,6 +12,11 @@ import com.github.updatemanager.core.model.RepoRef
 import com.github.updatemanager.core.model.RepoSearchResponse
 import com.github.updatemanager.core.model.RepoSummary
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -168,11 +173,16 @@ class DefaultGithubRepository(
         val notModified: Boolean,
     )
 
+    private class ApiAttemptException(
+        val error: GithubException,
+        val retryable: Boolean,
+        cause: Throwable? = null,
+    ) : Exception(error.message, cause)
+
     private suspend fun fetchReleasesPage(ref: RepoRef, page: Int, etag: String?): ReleasesPage {
         val path = "/repos/${ref.owner}/${ref.name}/releases?per_page=$PAGE_SIZE&page=$page"
         val endpoints = mirrorRouter.endpoints(MirrorKind.API, apiBaseUrl + path)
-        var lastError: Throwable? = null
-        for (endpoint in endpoints) {
+        return hedgedApiCall(path, endpoints) { endpoint ->
             val started = clock()
             try {
                 val response: Response<List<ReleaseInfo>> = api.listReleases(endpoint.url, etag)
@@ -180,11 +190,11 @@ class DefaultGithubRepository(
                 when {
                     response.code() == 304 -> {
                         mirrorRouter.recordSuccess(endpoint, MirrorKind.API, latency)
-                        return ReleasesPage(emptyList(), etag, notModified = true)
+                        ReleasesPage(emptyList(), etag, notModified = true)
                     }
                     response.isSuccessful -> {
                         mirrorRouter.recordSuccess(endpoint, MirrorKind.API, latency)
-                        return ReleasesPage(
+                        ReleasesPage(
                             items = response.body().orEmpty(),
                             etag = response.headers()["ETag"],
                             notModified = false,
@@ -193,34 +203,115 @@ class DefaultGithubRepository(
                     else -> {
                         val error = buildHttpError(response.code(), response.headers(), response.errorBody()?.string())
                         mirrorRouter.recordFailure(endpoint, MirrorKind.API, error.message)
-                        if (!error.retryable || error.rateLimited) throw error
-                        lastError = error
+                        throw ApiAttemptException(error, isRetryable(endpoint, error))
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: ApiAttemptException) {
+                throw e
             } catch (e: IOException) {
-                // GithubException 也继承 IOException，这里区分处理
-                if (e is GithubException && (!e.retryable || e.rateLimited)) throw e
                 val mapped = if (e is GithubException) e else GithubException.network(e)
                 mirrorRouter.recordFailure(endpoint, MirrorKind.API, mapped.message)
-                lastError = mapped
+                throw ApiAttemptException(mapped, retryable = true, cause = e)
             }
         }
-        val error = lastError ?: GithubException(-1, "没有可用的 GitHub API 地址")
-        AppLogger.error("Github", "请求失败（全部端点）", "$path -> ${error.message}")
-        throw error
     }
+
+    /**
+     * 国内网络优化（请求对冲 / Hedged Requests）：
+     * 先请求首选端点；若 [HEDGE_DELAY_MS] 内没有返回，立即并行启动下一个镜像（官方与镜像竞速），
+     * 采用最先成功的结果并取消其余请求。某端点快速失败时立即尝试下一个。
+     * 非可重试错误（例如官方 API 限额/认证失败）直接结束，避免无效请求。
+     * 认证请求只会由 [AuthInterceptor] 发给官方 api.github.com。
+     */
+    private suspend fun <T> hedgedApiCall(
+        path: String,
+        endpoints: List<MirrorEndpoint>,
+        attempt: suspend (MirrorEndpoint) -> T,
+    ): T = coroutineScope {
+        if (endpoints.isEmpty()) throw GithubException(-1, "没有可用的 GitHub API 地址")
+        if (endpoints.size == 1) {
+            return@coroutineScope try {
+                attempt(endpoints[0])
+            } catch (e: ApiAttemptException) {
+                AppLogger.error("Github", "请求失败（全部端点）", "$path -> ${e.error.message}")
+                throw e.error
+            }
+        }
+        val results = Channel<Pair<Int, Result<T>>>(Channel.UNLIMITED)
+        val jobs = mutableListOf<Job>()
+        var nextIndex = 0
+        var active = 0
+        fun launchNext() {
+            if (nextIndex >= endpoints.size) return
+            val index = nextIndex
+            val endpoint = endpoints[nextIndex++]
+            active++
+            jobs += launch {
+                val outcome = try {
+                    Result.success(attempt(endpoint))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: ApiAttemptException) {
+                    Result.failure(e)
+                } catch (e: Throwable) {
+                    val mapped = mapThrowable(e)
+                    Result.failure(ApiAttemptException(mapped, isRetryable(endpoint, mapped)))
+                }
+                results.send(index to outcome)
+            }
+        }
+        launchNext()
+        var lastError: GithubException? = null
+        try {
+            while (active > 0) {
+                val pair = if (active == 1 && nextIndex < endpoints.size) {
+                    withTimeoutOrNull(HEDGE_DELAY_MS) { results.receive() }
+                } else {
+                    results.receive()
+                }
+                if (pair == null) {
+                    // 当前端点响应偏慢，启动备用端点并行竞速
+                    AppLogger.debug("Github", "首选端点响应较慢，启动备用镜像并行请求", "$path -> ${endpoints.getOrNull(nextIndex)?.mirrorName ?: "备用"}")
+                    launchNext()
+                    continue
+                }
+                active--
+                val (index, outcome) = pair
+                if (outcome.isSuccess) {
+                    jobs.forEach { it.cancel() }
+                    return@coroutineScope outcome.getOrThrow()
+                }
+                val failure = outcome.exceptionOrNull() as ApiAttemptException
+                lastError = failure.error
+                if (!failure.retryable) {
+                    jobs.forEach { it.cancel() }
+                    AppLogger.error("Github", "请求失败（不可重试）：${endpoints.getOrNull(index)?.mirrorName ?: "未知端点"}", "$path -> ${failure.error.message}")
+                    throw failure.error
+                }
+                if (active == 0 && nextIndex < endpoints.size) launchNext()
+            }
+            val error = lastError ?: GithubException(-1, "没有可用的 GitHub API 地址")
+            AppLogger.error("Github", "请求失败（全部端点）", "$path -> ${error.message}")
+            throw error
+        } finally {
+            jobs.forEach { it.cancel() }
+        }
+    }
+
+    /** 官方端点遵守限流/认证错误不重试；镜像端点失败一律视为可切换到下一个端点。 */
+    private fun isRetryable(endpoint: MirrorEndpoint, error: GithubException): Boolean =
+        endpoint.mirrorId != MirrorRouter.OFFICIAL_ID || (error.retryable && !error.rateLimited)
 
     private suspend fun <T> request(path: String, block: suspend (String) -> T): T {
         val endpoints = mirrorRouter.endpoints(MirrorKind.API, apiBaseUrl + path)
-        var lastError: Throwable? = null
-        for (endpoint in endpoints) {
+        return hedgedApiCall(path, endpoints) { endpoint ->
             val started = clock()
             try {
                 val result = block(endpoint.url)
                 mirrorRouter.recordSuccess(endpoint, MirrorKind.API, clock() - started)
-                return result
+                result
             } catch (e: CancellationException) {
                 throw e
             } catch (e: HttpException) {
@@ -230,17 +321,13 @@ class DefaultGithubRepository(
                     errorBody = e.response()?.errorBody()?.string(),
                 )
                 mirrorRouter.recordFailure(endpoint, MirrorKind.API, error.message)
-                if (!error.retryable || error.rateLimited) throw error
-                lastError = error
+                throw ApiAttemptException(error, isRetryable(endpoint, error), e)
             } catch (e: IOException) {
-                val mapped = GithubException.network(e)
+                val mapped = if (e is GithubException) e else GithubException.network(e)
                 mirrorRouter.recordFailure(endpoint, MirrorKind.API, mapped.message)
-                lastError = mapped
+                throw ApiAttemptException(mapped, retryable = true, cause = e)
             }
         }
-        val error = lastError ?: GithubException(-1, "没有可用的 GitHub API 地址")
-        AppLogger.error("Github", "请求失败（全部端点）", "$path -> ${error.message}")
-        throw error
     }
 
     private fun buildHttpError(code: Int, headers: Headers?, errorBody: String?): GithubException {
@@ -257,8 +344,7 @@ class DefaultGithubRepository(
         return GithubException(code, message, rateLimited, remaining, reset)
     }
 
-    private fun mapThrowable(t: Throwable): Throwable = when (t) {
-        is CancellationException -> t
+    private fun mapThrowable(t: Throwable): GithubException = when (t) {
         is GithubException -> t
         is HttpException -> buildHttpError(t.code(), t.response()?.headers(), t.response()?.errorBody()?.string())
         is IOException -> GithubException.network(t)
@@ -270,5 +356,7 @@ class DefaultGithubRepository(
         const val PAGE_SIZE = 100
         const val MAX_PAGES = 5
         const val CACHE_TTL_MS = 10 * 60 * 1000L
+        /** 首选端点超过该耗时后，并行启动备用镜像竞速。 */
+        const val HEDGE_DELAY_MS = 800L
     }
 }

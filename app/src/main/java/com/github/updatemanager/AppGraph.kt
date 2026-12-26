@@ -69,7 +69,10 @@ class AppGraph(context: Context) {
     val logStore = LogStore(appContext).also { it.initialize() }
     val mirrorRouter = MirrorRouter(MirrorSettings())
 
-    private val tokenProvider = GitHubTokenProvider { secureStore.getString(SecureStore.KEY_PAT) }
+    private val tokenProvider = GitHubTokenProvider {
+        secureStore.getString(SecureStore.KEY_PAT)?.takeIf { it.isNotBlank() }
+            ?: secureStore.getString(SecureStore.KEY_OAUTH_TOKEN)?.takeIf { it.isNotBlank() }
+    }
     private val githubClient = NetworkFactory.createOkHttpClient(appContext, tokenProvider)
 
     val releaseCache = ReleaseCacheRepository(database)
@@ -104,8 +107,11 @@ class AppGraph(context: Context) {
     val downloadManager = DownloadManager(
         context = appContext,
         client = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
+            .connectionPool(okhttp3.ConnectionPool(6, 5, TimeUnit.MINUTES))
+            .protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
+            .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
             .build(),

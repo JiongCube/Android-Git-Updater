@@ -45,6 +45,8 @@ class SecureStore(context: Context) {
     companion object {
         private const val FILE_NAME = "secure_store"
         const val KEY_PAT = "github_pat"
+        const val KEY_OAUTH_TOKEN = "github_oauth_token"
+        const val KEY_OAUTH_CLIENT_ID = "github_oauth_client_id"
         const val KEY_AZURE_KEY = "azure_translator_key"
         const val KEY_CUSTOM_API_KEY = "custom_translate_key"
         const val KEY_GOOGLE_KEY = "google_translate_key"

@@ -31,7 +31,9 @@ import com.github.updatemanager.core.model.RepoRef
 import com.github.updatemanager.core.model.ThemeConfig
 import com.github.updatemanager.core.model.TranslatorConfig
 import com.github.updatemanager.core.network.GithubRepository
+import com.github.updatemanager.core.network.GitHubOAuthClient
 import com.github.updatemanager.core.network.MirrorRouter
+import com.github.updatemanager.core.network.OAuthPollResult
 import com.github.updatemanager.core.network.MirrorSpeedTester
 import com.github.updatemanager.core.storage.AssetRuleRepository
 import com.github.updatemanager.core.storage.BackupManager
@@ -47,14 +49,28 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+
+/** OAuth Device Flow 进行中的界面状态。 */
+data class OAuthDeviceUi(
+    val userCode: String,
+    val verificationUri: String,
+    val verificationUriComplete: String?,
+    val expiresAt: Long,
+    val statusText: String,
+    val slowPolling: Boolean = false,
+)
 
 data class SettingsUiState(
     val theme: ThemeConfig = ThemeConfig.default(),
@@ -75,6 +91,12 @@ data class SettingsUiState(
     val rules: List<AssetRule> = emptyList(),
     val hasPat: Boolean = false,
     val patHint: String = "",
+    val hasOAuth: Boolean = false,
+    val oauthHint: String = "",
+    val oauthClientId: String = "",
+    val oauthDevice: OAuthDeviceUi? = null,
+    val oauthPending: Boolean = false,
+    val oauthError: String? = null,
     val hasAzureKey: Boolean = false,
     val azureKeyHint: String = "",
     val hasGoogleKey: Boolean = false,
@@ -142,6 +164,8 @@ class SettingsViewModel(
     private val speedTester = MirrorSpeedTester.create()
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val processedSelfTasks = ConcurrentHashMap.newKeySet<String>()
+    private val oauthClient = GitHubOAuthClient()
+    private var oauthJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -234,6 +258,8 @@ class SettingsViewModel(
 
     private fun refreshSecrets() {
         val pat = secureStore.getString(SecureStore.KEY_PAT)
+        val oauth = secureStore.getString(SecureStore.KEY_OAUTH_TOKEN)
+        val oauthClientId = secureStore.getString(SecureStore.KEY_OAUTH_CLIENT_ID).orEmpty()
         val azure = secureStore.getString(SecureStore.KEY_AZURE_KEY)
         val google = secureStore.getString(SecureStore.KEY_GOOGLE_KEY)
         val custom = secureStore.getString(SecureStore.KEY_CUSTOM_API_KEY)
@@ -241,6 +267,9 @@ class SettingsViewModel(
             it.copy(
                 hasPat = !pat.isNullOrBlank(),
                 patHint = maskHint(pat),
+                hasOAuth = !oauth.isNullOrBlank(),
+                oauthHint = maskHint(oauth),
+                oauthClientId = oauthClientId,
                 hasAzureKey = !azure.isNullOrBlank(),
                 azureKeyHint = maskHint(azure),
                 hasGoogleKey = !google.isNullOrBlank(),
@@ -278,12 +307,171 @@ class SettingsViewModel(
             _state.update { it.copy(message = "PAT 通常以 ghp_ 或 github_pat_ 开头，请确认粘贴完整") }
         }
         secureStore.putString(SecureStore.KEY_PAT, value.ifBlank { null })
+        if (value.isNotBlank()) {
+            val hadOAuth = !secureStore.getString(SecureStore.KEY_OAUTH_TOKEN).isNullOrBlank()
+            if (hadOAuth) secureStore.remove(SecureStore.KEY_OAUTH_TOKEN)
+            oauthJob?.cancel()
+            _state.update { it.copy(oauthDevice = null, oauthPending = false, oauthError = null) }
+        }
         refreshSecrets()
-        AppLogger.info("Auth", if (value.isBlank()) "已清除 PAT，恢复匿名访问" else "PAT 已更新并加密保存")
-        _state.update { it.copy(message = if (value.isBlank()) "已清除 PAT，将使用匿名访问" else "PAT 已加密保存") }
+        val oauthActive = !secureStore.getString(SecureStore.KEY_OAUTH_TOKEN).isNullOrBlank()
+        AppLogger.info(
+            "Auth",
+            when {
+                value.isNotBlank() -> "PAT 已更新并加密保存"
+                oauthActive -> "已清除 PAT，继续使用 OAuth 令牌"
+                else -> "已清除 PAT，恢复匿名访问"
+            },
+        )
+        _state.update {
+            it.copy(
+                message = when {
+                    value.isNotBlank() -> "PAT 已加密保存"
+                    oauthActive -> "已清除 PAT，当前使用 OAuth 令牌"
+                    else -> "已清除 PAT，将使用匿名访问"
+                },
+            )
+        }
     }
 
     fun clearPat() = savePat("")
+
+    /**
+     * 发起 OAuth Device Flow 登录：
+     * 获取设备码后在界面展示 user_code，并按 interval 轮询授权状态，
+     * 成功后把 access_token 写入 Keystore 加密存储并切换为 OAuth 认证（清除旧 PAT）。
+     */
+    fun startOAuthLogin(clientIdInput: String) {
+        val clientId = clientIdInput.trim()
+        if (clientId.isBlank()) {
+            _state.update { it.copy(oauthError = "请先填写 OAuth App 的 Client ID") }
+            return
+        }
+        if (_state.value.oauthPending) return
+        oauthJob?.cancel()
+        oauthJob = viewModelScope.launch {
+            _state.update { it.copy(oauthPending = true, oauthError = null, oauthDevice = null) }
+            try {
+                val device = oauthClient.requestDeviceCode(clientId, scope = "read:user")
+                secureStore.putString(SecureStore.KEY_OAUTH_CLIENT_ID, clientId)
+                var interval = device.interval.coerceIn(5, 60)
+                val expiresAt = System.currentTimeMillis() + device.expiresIn.coerceAtLeast(60) * 1000L
+                _state.update {
+                    it.copy(
+                        oauthClientId = clientId,
+                        oauthDevice = OAuthDeviceUi(
+                            userCode = device.userCode,
+                            verificationUri = device.verificationUri,
+                            verificationUriComplete = device.verificationUriComplete,
+                            expiresAt = expiresAt,
+                            statusText = "等待在浏览器中完成授权…",
+                        ),
+                    )
+                }
+                AppLogger.info("Auth", "已获取 OAuth 设备码", "userCode=${device.userCode}，有效期 ${device.expiresIn} 秒")
+                var transientErrors = 0
+                while (isActive) {
+                    if (System.currentTimeMillis() >= expiresAt) {
+                        _state.update {
+                            it.copy(
+                                oauthPending = false,
+                                oauthError = "设备码已过期，请重新发起登录",
+                                oauthDevice = it.oauthDevice?.copy(statusText = "设备码已过期"),
+                            )
+                        }
+                        return@launch
+                    }
+                    delay(interval * 1000L)
+                    when (val result = oauthClient.pollAccessToken(clientId, device.deviceCode)) {
+                        is OAuthPollResult.Success -> {
+                            secureStore.putString(SecureStore.KEY_OAUTH_TOKEN, result.accessToken)
+                            secureStore.putString(SecureStore.KEY_PAT, null)
+                            refreshSecrets()
+                            _state.update {
+                                it.copy(
+                                    oauthPending = false,
+                                    oauthDevice = null,
+                                    oauthError = null,
+                                    message = "OAuth 登录成功，已切换为 OAuth 令牌认证",
+                                )
+                            }
+                            AppLogger.info("Auth", "OAuth 登录成功", "scope=${result.scope.ifBlank { "-" }}，令牌已加密保存")
+                            return@launch
+                        }
+                        is OAuthPollResult.Pending -> {
+                            transientErrors = 0
+                            _state.update { s ->
+                                s.copy(oauthDevice = s.oauthDevice?.copy(statusText = "等待在浏览器中完成授权…"))
+                            }
+                        }
+                        is OAuthPollResult.SlowDown -> {
+                            interval = result.intervalSeconds.coerceAtLeast(interval + 5)
+                            _state.update { s ->
+                                s.copy(oauthDevice = s.oauthDevice?.copy(statusText = "授权等待中（已放慢轮询频率）…", slowPolling = true))
+                            }
+                        }
+                        OAuthPollResult.Expired -> {
+                            _state.update {
+                                it.copy(
+                                    oauthPending = false,
+                                    oauthError = "设备码已过期，请重新发起登录",
+                                    oauthDevice = it.oauthDevice?.copy(statusText = "设备码已过期"),
+                                )
+                            }
+                            return@launch
+                        }
+                        OAuthPollResult.Denied -> {
+                            _state.update {
+                                it.copy(
+                                    oauthPending = false,
+                                    oauthError = "你已拒绝授权",
+                                    oauthDevice = null,
+                                )
+                            }
+                            return@launch
+                        }
+                        is OAuthPollResult.Error -> {
+                            transientErrors++
+                            if (transientErrors >= 3) {
+                                _state.update {
+                                    it.copy(
+                                        oauthPending = false,
+                                        oauthError = result.message,
+                                        oauthDevice = it.oauthDevice?.copy(statusText = "登录失败：${result.message}"),
+                                    )
+                                }
+                                AppLogger.warn("Auth", "OAuth 登录失败", result.message)
+                                return@launch
+                            }
+                            _state.update { s ->
+                                s.copy(oauthDevice = s.oauthDevice?.copy(statusText = "网络波动，正在重试（${result.message}）…"))
+                            }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLogger.warn("Auth", "OAuth 登录发起失败", e.message)
+                _state.update { it.copy(oauthPending = false, oauthError = e.message ?: "OAuth 登录失败", oauthDevice = null) }
+            }
+        }
+    }
+
+    fun cancelOAuthLogin() {
+        oauthJob?.cancel()
+        oauthJob = null
+        _state.update { it.copy(oauthPending = false, oauthDevice = null, oauthError = null) }
+        AppLogger.info("Auth", "已取消 OAuth 登录")
+    }
+
+    fun logoutOAuth() {
+        secureStore.remove(SecureStore.KEY_OAUTH_TOKEN)
+        oauthJob?.cancel()
+        refreshSecrets()
+        _state.update { it.copy(message = "已退出 OAuth 登录", oauthDevice = null, oauthPending = false, oauthError = null) }
+        AppLogger.info("Auth", "已退出 OAuth 登录并清除令牌")
+    }
 
     fun saveAzureKey(key: String) {
         secureStore.putString(SecureStore.KEY_AZURE_KEY, key.trim().ifBlank { null })

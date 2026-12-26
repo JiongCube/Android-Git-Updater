@@ -38,14 +38,19 @@ import com.github.updatemanager.core.storage.WatchRepository
 import com.github.updatemanager.core.storage.db.SkippedVersionEntity
 import com.github.updatemanager.core.storage.isTrackOnlyBinding
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 enum class PromptStatus { READY, DOWNGRADE, ALREADY_INSTALLED, INVALID_APK, PACKAGE_MISMATCH, SIGNATURE_MISMATCH }
 
@@ -118,6 +123,8 @@ data class HomeUiState(
     val recLoading: Boolean = false,
     val recPage: Int = 0,
     val recError: String? = null,
+    /** 正在单独检查更新的应用包名集合（卡片内显示转圈）。 */
+    val checkingPackages: Set<String> = emptySet(),
 ) {
     val pendingCount: Int
         get() = candidates.count {
@@ -348,32 +355,42 @@ class HomeViewModel(
                     }
                 }
 
-                // 2) 逐个仓库网络检查，每完成一个就刷新一次界面（不必等全部结束）
+                // 2) 最多 3 个仓库并发检查，每完成一个就刷新界面（不必等全部结束）
                 var firstError: String? = null
-                bindings.forEachIndexed { index, binding ->
-                    _state.update {
-                        it.copy(refreshProgress = "正在检查 ${index + 1}/${bindings.size}：${binding.appLabel.ifBlank { binding.repoFullName }}")
-                    }
-                    val candidate = checkBinding(binding, installedByPkg, rules, skipped, forceRefresh)
-                    if (candidate != null) {
-                        val previous = merged[candidate.packageName]
-                        if (candidate.status == UpdateStatus.ERROR && previous != null) {
-                            // 网络刷新失败时保留缓存内容，只补充失败提示
-                            merged[candidate.packageName] = previous.copy(
-                                message = listOfNotNull(previous.message, "刷新失败：${candidate.message}").joinToString(" · "),
-                            )
-                            if (firstError == null) firstError = candidate.message
-                        } else {
-                            merged[candidate.packageName] = candidate
-                            if (candidate.status == UpdateStatus.ERROR && firstError == null) firstError = candidate.message
+                val total = bindings.size
+                val progressCounter = AtomicInteger(0)
+                coroutineScope {
+                    val gate = Semaphore(3)
+                    bindings.map { binding ->
+                        launch {
+                            gate.withPermit {
+                                val order = progressCounter.incrementAndGet()
+                                _state.update {
+                                    it.copy(refreshProgress = "正在检查 $order/$total：${binding.appLabel.ifBlank { binding.repoFullName }}")
+                                }
+                                val candidate = checkBinding(binding, installedByPkg, rules, skipped, forceRefresh)
+                                if (candidate != null) {
+                                    val previous = merged[candidate.packageName]
+                                    if (candidate.status == UpdateStatus.ERROR && previous != null) {
+                                        // 网络刷新失败时保留缓存内容，只补充失败提示
+                                        merged[candidate.packageName] = previous.copy(
+                                            message = listOfNotNull(previous.message, "刷新失败：${candidate.message}").joinToString(" · "),
+                                        )
+                                        if (firstError == null) firstError = candidate.message
+                                    } else {
+                                        merged[candidate.packageName] = candidate
+                                        if (candidate.status == UpdateStatus.ERROR && firstError == null) firstError = candidate.message
+                                    }
+                                    _state.update {
+                                        it.copy(
+                                            candidates = merged.values.sortedBy { c -> c.appLabel.lowercase() },
+                                            loading = false,
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        _state.update {
-                            it.copy(
-                                candidates = merged.values.sortedBy { c -> c.appLabel.lowercase() },
-                                loading = false,
-                            )
-                        }
-                    }
+                    }.joinAll()
                 }
                 val activePkgs = bindings.map { it.packageName }.toSet()
                 val finalList = merged.values
@@ -412,6 +429,73 @@ class HomeViewModel(
                         error = e.message ?: "检查更新失败",
                     )
                 }
+            }
+        }
+    }
+
+    /**
+     * 单独检查某一个已绑定应用：强制刷新该仓库 Releases（走镜像路由与 ETag），
+     * 只更新对应卡片，不阻塞/不影响其他应用，并记录检查时间。
+     */
+    fun checkSingle(candidate: UpdateCandidate) {
+        val pkg = candidate.packageName
+        if (pkg in _state.value.checkingPackages) return
+        _state.update { it.copy(checkingPackages = it.checkingPackages + pkg) }
+        viewModelScope.launch {
+            try {
+                val bindings = watchRepo.observeBindings().first()
+                val binding = bindings.firstOrNull { it.packageName == pkg }
+                    ?: bindings.firstOrNull { it.repoFullName == candidate.repoFullName && it.trackOnly == candidate.trackOnly }
+                if (binding == null) {
+                    _state.update { it.copy(message = "${candidate.appLabel} 已解绑，无法检查") }
+                    return@launch
+                }
+                val installed = if (candidate.trackOnly) null else scanner.find(pkg)
+                val installedByPkg = if (installed != null) mapOf(pkg to installed) else emptyMap()
+                val rules = assetRuleRepo.rules()
+                val skipped = runCatching { skippedRepo.getAll() }
+                    .getOrDefault(emptyList())
+                    .associateBy { "${it.packageName}@${it.repoFullName}" }
+                val checked = checkBinding(binding, installedByPkg, rules, skipped, forceRefresh = true)
+                if (checked == null) {
+                    _state.update { it.copy(message = "${candidate.appLabel} 检查失败：无法解析仓库地址") }
+                    return@launch
+                }
+                val previous = _state.value.candidates.firstOrNull { it.packageName == pkg }
+                val mergedCandidate = if (checked.status == UpdateStatus.ERROR && previous != null) {
+                    previous.copy(message = listOfNotNull(previous.message, "刷新失败：${checked.message}").joinToString(" · "))
+                } else {
+                    checked
+                }
+                val now = System.currentTimeMillis()
+                val summary = when (checked.status) {
+                    UpdateStatus.UPDATE_AVAILABLE, UpdateStatus.PRERELEASE_AVAILABLE ->
+                        "发现新版本 ${checked.targetVersionName ?: checked.releaseTag ?: ""}".trim()
+                    UpdateStatus.UP_TO_DATE -> "已是最新版本"
+                    UpdateStatus.NO_ASSET -> "最新版本没有匹配的 APK 附件"
+                    UpdateStatus.SKIPPED -> "当前版本已跳过"
+                    UpdateStatus.TRACK_ONLY -> "已刷新最新版本 ${checked.targetVersionName ?: checked.releaseTag ?: ""}".trim()
+                    UpdateStatus.UNKNOWN -> "本机未检测到该应用"
+                    UpdateStatus.ERROR -> "检查失败：${checked.message ?: "网络错误"}"
+                }
+                _state.update { s ->
+                    s.copy(
+                        candidates = s.candidates
+                            .map { if (it.packageName == pkg) mergedCandidate else it }
+                            .sortedBy { it.appLabel.lowercase() },
+                        lastCheckAt = now,
+                        message = "${candidate.appLabel}：$summary",
+                    )
+                }
+                runCatching { settingsStore.setLastCheckAt(now) }
+                AppLogger.info("Home", "单独检查完成：${candidate.appLabel}", "$summary（${candidate.repoFullName}）")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                AppLogger.warn("Home", "单独检查失败：${candidate.appLabel}", e.message)
+                _state.update { it.copy(message = "${candidate.appLabel} 检查失败：${e.message ?: "未知错误"}") }
+            } finally {
+                _state.update { it.copy(checkingPackages = it.checkingPackages - pkg) }
             }
         }
     }

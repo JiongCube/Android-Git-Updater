@@ -53,7 +53,13 @@ class SettingsStore(private val context: Context) {
 
     val mirrorSettings: Flow<MirrorSettings> = context.settingsDataStore.data.map { prefs ->
         prefs[Keys.MIRRORS]?.let { raw ->
-            runCatching { json.decodeFromString<MirrorSettings>(raw) }.getOrNull()
+            runCatching {
+                val saved = json.decodeFromString<MirrorSettings>(raw)
+                // 升级时补充新增的默认镜像（不覆盖用户已有配置与开关；已删除的旧镜像不会复活）
+                val knownIds = saved.mirrors.map { it.id }.toSet()
+                val missing = MirrorSettings.DEFAULT_MIRRORS.filter { it.id !in knownIds }
+                if (missing.isEmpty()) saved else saved.copy(mirrors = saved.mirrors + missing)
+            }.getOrNull()
         } ?: MirrorSettings()
     }
 
