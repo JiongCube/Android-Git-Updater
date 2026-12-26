@@ -6,6 +6,7 @@ import android.os.Build
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.github.updatemanager.core.apk.ApkInspector
+import com.github.updatemanager.core.apk.ApkScanner
 import com.github.updatemanager.core.apk.ApkSignatures
 import com.github.updatemanager.core.apk.AssetMatcher
 import com.github.updatemanager.core.apk.VersionComparator
@@ -43,8 +44,12 @@ import com.github.updatemanager.core.storage.ReleaseCacheRepository
 import com.github.updatemanager.core.storage.SecureStore
 import com.github.updatemanager.core.storage.SettingsStore
 import com.github.updatemanager.core.storage.TranslationCacheRepository
+import com.github.updatemanager.core.storage.WatchRepository
 import com.github.updatemanager.core.storage.db.AppDatabase
 import com.github.updatemanager.core.translate.OfflinePluginClient
+import com.github.updatemanager.core.translate.OpusModelDownloader
+import com.github.updatemanager.core.translate.OpusModelState
+import com.github.updatemanager.core.translate.OpusModelStatus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -80,6 +85,8 @@ data class SettingsUiState(
     val backgroundCheckEnabled: Boolean = true,
     val autoCheckHours: Int = 6,
     val shizukuEnabled: Boolean = false,
+    val autoUpdateEnabled: Boolean = false,
+    val trackedRepoCount: Int = 0,
     val lastCheckAt: Long = 0L,
     val wifiOnlyDownload: Boolean = false,
     val quietHoursEnabled: Boolean = false,
@@ -88,6 +95,7 @@ data class SettingsUiState(
     val offlinePluginInstalled: Boolean = false,
     val offlinePluginLabel: String = "",
     val offlinePluginVersion: String = "",
+    val opusModel: OpusModelState = OpusModelState(),
     val rules: List<AssetRule> = emptyList(),
     val hasPat: Boolean = false,
     val patHint: String = "",
@@ -119,6 +127,7 @@ data class SettingsUiState(
     val logs: List<LogEntry> = emptyList(),
     val logFileBytes: Long = 0L,
     val backupExport: String? = null,
+    val repoExport: String? = null,
     val busy: Boolean = false,
     val message: String? = null,
     val appVersionName: String = "",
@@ -148,10 +157,13 @@ class SettingsViewModel(
     private val downloadManager: DownloadManager,
     private val logStore: LogStore,
     private val offlinePluginClient: OfflinePluginClient,
+    private val opusModelDownloader: OpusModelDownloader,
     private val github: GithubRepository,
     private val appContext: Context,
     private val inspector: ApkInspector,
     private val signatureRepo: com.github.updatemanager.core.storage.SignatureRepository,
+    private val watchRepo: WatchRepository,
+    private val scanner: ApkScanner,
     private val appVersionName: String = "",
 ) : ViewModel() {
 
@@ -218,6 +230,16 @@ class SettingsViewModel(
             }
         }
         viewModelScope.launch {
+            settingsStore.autoUpdateEnabled.collect { enabled ->
+                _state.update { it.copy(autoUpdateEnabled = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            watchRepo.observeWatched().collect { watched ->
+                _state.update { it.copy(trackedRepoCount = watched.size) }
+            }
+        }
+        viewModelScope.launch {
             settingsStore.lastCheckAt.collect { at -> _state.update { it.copy(lastCheckAt = at) } }
         }
         viewModelScope.launch {
@@ -235,6 +257,11 @@ class SettingsViewModel(
         viewModelScope.launch {
             assetRuleRepo.observeRules().collect { rules ->
                 _state.update { it.copy(rules = rules) }
+            }
+        }
+        viewModelScope.launch {
+            opusModelDownloader.state.collect { model ->
+                _state.update { it.copy(opusModel = model) }
             }
         }
         // 自身更新下载任务进度与完成校验
@@ -525,6 +552,26 @@ class SettingsViewModel(
         }
     }
 
+    fun downloadOpusModel() {
+        if (_state.value.opusModel.status == OpusModelStatus.DOWNLOADING) return
+        opusModelDownloader.startDownload()
+    }
+
+    fun cancelOpusModel() {
+        opusModelDownloader.cancel()
+        AppLogger.info("Translate", "已取消离线神经翻译模型下载")
+    }
+
+    fun deleteOpusModel() {
+        opusModelDownloader.delete()
+        AppLogger.info("Translate", "已删除离线神经翻译模型")
+        _state.update { it.copy(message = "已删除离线神经翻译模型") }
+    }
+
+    fun refreshOpusModel() {
+        opusModelDownloader.refresh()
+    }
+
     fun saveGoogleKey(key: String) {
         secureStore.putString(SecureStore.KEY_GOOGLE_KEY, key.trim().ifBlank { null })
         refreshSecrets()
@@ -584,6 +631,17 @@ class SettingsViewModel(
                 "Settings",
                 if (enabled) "已开启 Shizuku 静默安装" else "已关闭 Shizuku 静默安装",
                 if (enabled) "安装时会先尝试 Shizuku，不可用或失败自动回退系统安装器" else "仅使用系统安装器",
+            )
+        }
+    }
+
+    fun setAutoUpdateEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.setAutoUpdateEnabled(enabled)
+            AppLogger.info(
+                "Settings",
+                if (enabled) "已开启「充电 + Wi-Fi 自动更新」" else "已关闭「充电 + Wi-Fi 自动更新」",
+                if (enabled) "插电且连接未计费网络时自动下载更新并尝试 Shizuku 静默安装" else null,
             )
         }
     }
@@ -846,6 +904,39 @@ class SettingsViewModel(
             val count = runCatching { assetRuleRepo.importObtainium(text) }.getOrElse { -1 }
             AppLogger.info("Backup", "导入 Obtainium 配置", "识别规则 $count 条")
             _state.update { it.copy(message = if (count < 0) "导入失败：配置格式无法识别" else "已导入 $count 条 Obtainium 规则") }
+        }
+    }
+
+    /** 导出所有关注/绑定仓库为 JSON（用于迁移到新设备或分享给他人），结果放入 [SettingsUiState.repoExport] 供弹窗展示/复制。 */
+    fun exportRepos() {
+        if (_state.value.busy) return
+        viewModelScope.launch {
+            _state.update { it.copy(busy = true) }
+            val json = runCatching { watchRepo.exportRepos() }.getOrNull()
+            AppLogger.info("Repo", if (json == null) "导出仓库列表失败" else "已导出仓库列表（${json.length} 字符）")
+            _state.update {
+                it.copy(busy = false, repoExport = json, message = if (json == null) "导出失败" else null)
+            }
+        }
+    }
+
+    fun dismissRepoExport() = _state.update { it.copy(repoExport = null) }
+
+    /** 从 JSON 批量导入仓库：本机已安装对应应用则自动绑定，其余按「仅关注」导入。 */
+    fun importRepos(text: String) {
+        if (text.isBlank()) {
+            _state.update { it.copy(message = "请粘贴仓库列表 JSON") }
+            return
+        }
+        viewModelScope.launch {
+            val installed = runCatching { scanner.scan(includeSystem = false) }
+                .getOrDefault(emptyList())
+                .associateBy { it.packageName }
+            val count = runCatching { watchRepo.importRepos(text, installed) }.getOrDefault(0)
+            AppLogger.info("Repo", "批量导入仓库", "成功 $count 个")
+            _state.update {
+                it.copy(message = if (count > 0) "已导入 $count 个仓库" else "导入失败：无法识别的仓库列表")
+            }
         }
     }
 

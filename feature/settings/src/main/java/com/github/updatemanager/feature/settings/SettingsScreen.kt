@@ -79,6 +79,7 @@ import com.github.updatemanager.core.model.MirrorKind
 import com.github.updatemanager.core.model.MirrorProbeResult
 import com.github.updatemanager.core.model.ThemeConfig
 import com.github.updatemanager.core.model.TranslateEngine
+import com.github.updatemanager.core.translate.OpusModelStatus
 import com.github.updatemanager.ui.theme.AppThemeTokens
 import com.github.updatemanager.ui.theme.GlassButton
 import com.github.updatemanager.ui.theme.GlassCard
@@ -184,6 +185,8 @@ fun SettingsRoute(
     var backupInput by remember { mutableStateOf("") }
     var showImportObtainium by remember { mutableStateOf(false) }
     var obtainiumInput by remember { mutableStateOf("") }
+    var showImportRepos by remember { mutableStateOf(false) }
+    var reposInput by remember { mutableStateOf("") }
 
     val dirPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
         if (uri != null) {
@@ -277,6 +280,7 @@ fun SettingsRoute(
                         onChooseDir = { dirPicker.launch(null) },
                         onResetDir = { viewModel.setDownloadDir(null) },
                         onToggleWifiOnly = viewModel::setWifiOnlyDownload,
+                        onToggleAutoUpdate = viewModel::setAutoUpdateEnabled,
                     )
                 }
                 item(key = "cache") {
@@ -310,6 +314,8 @@ fun SettingsRoute(
                         onImportClick = { showImportBackup = true; backupInput = "" },
                         onImportFromFile = { importFileLauncher.launch(arrayOf("*/*")) },
                         onObtainiumClick = { showImportObtainium = true; obtainiumInput = "" },
+                        onExportRepos = viewModel::exportRepos,
+                        onImportReposClick = { showImportRepos = true; reposInput = "" },
                         onClearCaches = viewModel::clearCaches,
                     )
                 }
@@ -356,6 +362,62 @@ fun SettingsRoute(
                     TextButton(onClick = viewModel::dismissExport) { Text("关闭") }
                 }
             },
+        )
+    }
+
+    val repoExported = state.repoExport
+    if (repoExported != null) {
+        val clipboard = LocalClipboardManager.current
+        AlertDialog(
+            onDismissRequest = viewModel::dismissRepoExport,
+            title = { Text("仓库列表") },
+            text = {
+                Column {
+                    Text(
+                        "把下面这段 JSON 复制后，在另一台设备「导入仓库列表」即可恢复关注；本机已安装的应用会自动绑定。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    GlassTextField(
+                        value = repoExported,
+                        onValueChange = {},
+                        placeholder = "",
+                        singleLine = false,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 260.dp),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    clipboard.setText(AnnotatedString(repoExported))
+                    viewModel.dismissRepoExport()
+                }) { Text("复制并关闭") }
+            },
+            dismissButton = { TextButton(onClick = viewModel::dismissRepoExport) { Text("关闭") } },
+        )
+    }
+
+    if (showImportRepos) {
+        AlertDialog(
+            onDismissRequest = { showImportRepos = false },
+            title = { Text("导入仓库列表") },
+            text = {
+                GlassTextField(
+                    value = reposInput,
+                    onValueChange = { reposInput = it },
+                    placeholder = "粘贴之前导出的仓库列表 JSON",
+                    singleLine = false,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 220.dp),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.importRepos(reposInput)
+                    showImportRepos = false
+                }) { Text("导入") }
+            },
+            dismissButton = { TextButton(onClick = { showImportRepos = false }) { Text("取消") } },
         )
     }
 
@@ -967,7 +1029,7 @@ private fun TranslateSection(state: SettingsUiState, viewModel: SettingsViewMode
     var customKeyInput by remember { mutableStateOf("") }
 
     GlassCard {
-        SectionTitle("多途径翻译", "Azure + Google Cloud + 自定义端点 + 离线引擎（P2 接入）")
+        SectionTitle("多途径翻译", "Azure + Google Cloud + 自定义端点 + 离线神经翻译 + 词表插件")
         Spacer(Modifier.height(8.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf(
@@ -975,7 +1037,7 @@ private fun TranslateSection(state: SettingsUiState, viewModel: SettingsViewMode
                 TranslateEngine.AZURE to "Azure",
                 TranslateEngine.GOOGLE to "Google",
                 TranslateEngine.LIBRE to "自定义端点",
-                TranslateEngine.OFFLINE_OPUS to "离线插件",
+                TranslateEngine.OFFLINE_OPUS to "离线翻译",
                 TranslateEngine.ML_KIT to "ML Kit",
             ).forEach { (engine, label) ->
                 ChoiceChip(text = label, selected = config.preferred == engine, onClick = {
@@ -985,7 +1047,7 @@ private fun TranslateSection(state: SettingsUiState, viewModel: SettingsViewMode
         }
         Spacer(Modifier.height(4.dp))
         Text(
-            "降级顺序：Azure → Google Cloud Translation → 自定义端点 → 离线插件（独立 APK）→ ML Kit（未配置或无 Key 的引擎自动跳过）。译文按「原文内容 SHA-256 + 语言 + 引擎」持久化缓存，相同内容再次翻译直接复用、无需联网；可在「缓存管理」查看与清理。",
+            "降级顺序：Azure → Google Cloud Translation → 自定义端点 → 离线翻译（神经模型优先，未就绪降级词表插件）→ ML Kit（未配置或无 Key 的引擎自动跳过）。译文按「原文内容 SHA-256 + 语言 + 引擎」持久化缓存，相同内容再次翻译直接复用、无需联网；可在「缓存管理」查看与清理。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1078,6 +1140,40 @@ private fun TranslateSection(state: SettingsUiState, viewModel: SettingsViewMode
                 checked = config.offlinePluginEnabled,
                 onCheckedChange = { checked -> viewModel.updateTranslator { cfg -> cfg.copy(offlinePluginEnabled = checked) } },
             )
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Text("离线神经翻译（Opus-MT · 可选）", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(4.dp))
+        val opus = state.opusModel
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(modifier = Modifier.weight(1f)) {
+                when (opus.status) {
+                    OpusModelStatus.READY -> {
+                        Text("已就绪：端侧神经翻译，不联网", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                        Text("优先于词表插件，译文更自然；模型占用约 114 MB，可随时删除", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    OpusModelStatus.DOWNLOADING -> {
+                        Text("正在下载模型… ${(opus.progress * 100).toInt()}%", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                        Text("约 114 MB，请保持网络连接；完成后自动生效", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    OpusModelStatus.FAILED -> {
+                        Text("下载失败", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        Text(opus.error ?: "未知错误，可重试或检查网络", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    OpusModelStatus.IDLE -> {
+                        Text("未下载：需联网下载约 114 MB", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                        Text("下载后离线翻译优先使用端侧神经模型，未就绪时自动降级词表插件", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            when (opus.status) {
+                OpusModelStatus.READY -> GlassButton("删除模型", viewModel::deleteOpusModel, primary = false)
+                OpusModelStatus.DOWNLOADING -> GlassButton("取消下载", viewModel::cancelOpusModel, primary = false)
+                OpusModelStatus.FAILED -> GlassButton("重新下载", viewModel::downloadOpusModel, primary = false)
+                OpusModelStatus.IDLE -> GlassButton("下载模型", viewModel::downloadOpusModel, primary = false)
+            }
         }
     }
 }
@@ -1219,6 +1315,8 @@ private fun DataSection(
     onImportClick: () -> Unit,
     onImportFromFile: () -> Unit,
     onObtainiumClick: () -> Unit,
+    onExportRepos: () -> Unit,
+    onImportReposClick: () -> Unit,
     onClearCaches: () -> Unit,
 ) {
     GlassCard {
@@ -1234,9 +1332,20 @@ private fun DataSection(
             GlassButton("导入 Obtainium 配置", onObtainiumClick, primary = false)
             GlassButton("清空缓存与下载历史", onClearCaches, primary = false)
         }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "仓库列表迁移（${state.trackedRepoCount} 个已关注）",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            GlassButton("导出仓库列表", onExportRepos, enabled = !state.busy, primary = false)
+            GlassButton("导入仓库列表", onImportReposClick, primary = false)
+        }
         Spacer(Modifier.height(8.dp))
         Text(
-            "包含：关注仓库、应用绑定、收藏、Asset 匹配规则、下载记录、主题/镜像/翻译配置。不包含：PAT、Azure Key、自定义端点 Key。",
+            "仅包含关注/绑定仓库与是否包含预发布，用于换机迁移或分享；不包含 PAT、翻译服务 Key 等任何密钥。",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1345,6 +1454,7 @@ private fun StorageSection(
     onChooseDir: () -> Unit,
     onResetDir: () -> Unit,
     onToggleWifiOnly: (Boolean) -> Unit,
+    onToggleAutoUpdate: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     GlassCard {
@@ -1372,6 +1482,12 @@ private fun StorageSection(
             subtitle = "移动数据下点击下载会直接提示失败而不消耗流量；同时最多并发 2 个下载任务，进程被杀后未完成的任务会自动恢复续传",
             checked = state.wifiOnlyDownload,
             onCheckedChange = onToggleWifiOnly,
+        )
+        SettingSwitchRow(
+            title = "充电 + Wi-Fi 自动更新",
+            subtitle = "插电且连接未计费网络时，自动下载所有可更新应用并尝试 Shizuku 静默安装（不弹系统安装器，需已授权 Shizuku）",
+            checked = state.autoUpdateEnabled,
+            onCheckedChange = onToggleAutoUpdate,
         )
     }
 

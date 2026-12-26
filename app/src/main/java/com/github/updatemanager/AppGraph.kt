@@ -38,8 +38,12 @@ import com.github.updatemanager.core.storage.TranslationCacheRepository
 import com.github.updatemanager.core.storage.WatchRepository
 import com.github.updatemanager.core.storage.db.AppDatabase
 import com.github.updatemanager.core.storage.db.DownloadTaskEntity
+import com.github.updatemanager.core.translate.OfflineFallbackProvider
+import com.github.updatemanager.core.translate.OfflineOpusProvider
 import com.github.updatemanager.core.translate.OfflinePluginClient
 import com.github.updatemanager.core.translate.OfflinePluginProvider
+import com.github.updatemanager.core.translate.OpusModelDownloader
+import com.github.updatemanager.core.translate.OpusMtTranslator
 import com.github.updatemanager.core.translate.SecretReader
 import com.github.updatemanager.core.translate.TranslationManager
 import kotlinx.coroutines.CoroutineScope
@@ -51,6 +55,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.github.updatemanager.widget.WidgetState
+import com.github.updatemanager.work.AutoUpdateScheduler
 import com.github.updatemanager.work.UpdateCheckScheduler
 import okhttp3.OkHttpClient
 import java.io.File
@@ -94,12 +99,20 @@ class AppGraph(context: Context) {
     val backupManager = BackupManager(database, settingsStore)
     val offlinePluginClient = OfflinePluginClient(appContext)
 
+    /** 离线神经翻译模型下载器（Opus-MT），模型落地到 filesDir/opus-mt/。 */
+    val opusModelDownloader = OpusModelDownloader(appContext)
+    private val opusTranslator = OpusMtTranslator(opusModelDownloader.modelDir)
+
     val translationManager = TranslationManager(
         cache = translationCache,
         secrets = SecretReader { key -> secureStore.getString(key) },
         providers = TranslationManager.defaultProviders().map { provider ->
             if (provider.engine == TranslateEngine.OFFLINE_OPUS) {
-                OfflinePluginProvider(offlinePluginClient)
+                // 神经模型优先，未下载时自动降级到词表插件（独立 APK）
+                OfflineFallbackProvider(
+                    neural = OfflineOpusProvider(opusTranslator),
+                    glossary = OfflinePluginProvider(offlinePluginClient),
+                )
             } else {
                 provider
             }
@@ -259,6 +272,16 @@ class AppGraph(context: Context) {
                     )
                 }.onFailure { AppLogger.warn("Download", "记录下载历史失败", it.message) }
             }
+            if (request.autoInstall) {
+                appScope.launch {
+                    val ok = runCatching { installHelper.installSilently(file) }.getOrDefault(false)
+                    AppLogger.info(
+                        "Install",
+                        if (ok) "自动更新：静默安装成功" else "自动更新：静默安装未执行",
+                        "${request.assetName}（${installHelper.lastError ?: "Shizuku 未就绪"}）",
+                    )
+                }
+            }
         }
         // 设置中的镜像配置变化时同步到路由层
         appScope.launch {
@@ -273,6 +296,12 @@ class AppGraph(context: Context) {
             settingsStore.shizukuInstallEnabled.collectLatest { enabled ->
                 installHelper.useShizuku = enabled
                 AppLogger.info("Install", if (enabled) "已启用 Shizuku 静默安装（可用时优先，失败回退系统安装器）" else "已关闭 Shizuku 静默安装")
+            }
+        }
+        // 充电 + Wi-Fi 自动更新：开关变化时调度/取消 WorkManager 约束周期任务
+        appScope.launch {
+            settingsStore.autoUpdateEnabled.collectLatest { enabled ->
+                AutoUpdateScheduler(appContext).schedule(enabled)
             }
         }
         BackgroundCheckTrigger.runNow = { updateCheckScheduler.enqueueOneTimeNow() }

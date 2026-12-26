@@ -252,10 +252,13 @@ private fun AppNavHost(graph: AppGraph) {
                             downloadManager = graph.downloadManager,
                             logStore = graph.logStore,
                             offlinePluginClient = graph.offlinePluginClient,
+                            opusModelDownloader = graph.opusModelDownloader,
                             github = graph.github,
                             appContext = context.applicationContext,
                             inspector = graph.inspector,
                             signatureRepo = graph.signatureRepo,
+                            watchRepo = graph.watchRepo,
+                            scanner = graph.scanner,
                             appVersionName = appVersionName,
                         )
                     }

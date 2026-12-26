@@ -184,19 +184,29 @@ class GoogleTranslateProvider(
     }
 }
 
-/** 离线 Opus-MT（ONNX）占位：模型不随包内置，P2 阶段由用户下载模型后启用。 */
-class OfflineOpusProvider : TranslatorProvider {
+/**
+ * 离线 Opus-MT 神经翻译（ONNX Runtime）：真正端侧推理，不联网。
+ * [translator] 为 null（默认占位）时不可用；模型下载就绪后由 AppGraph 注入可用实例。
+ */
+class OfflineOpusProvider(
+    private val translator: OpusMtTranslator? = null,
+) : TranslatorProvider {
     override val engine: TranslateEngine = TranslateEngine.OFFLINE_OPUS
-    override val displayName: String = "离线 Opus-MT（模型未内置）"
+    override val displayName: String = "离线神经翻译（Opus-MT）"
 
-    override suspend fun isAvailable(config: TranslatorConfig, secrets: SecretReader): Boolean = false
+    override suspend fun isAvailable(config: TranslatorConfig, secrets: SecretReader): Boolean =
+        translator?.isModelReady == true
 
     override suspend fun translate(
         text: String,
         targetLanguage: String,
         config: TranslatorConfig,
         secrets: SecretReader,
-    ): String = throw IOException("离线 Opus-MT 模型尚未下载/集成（规划在 P2 阶段）")
+    ): String {
+        val t = translator ?: throw IOException("离线神经翻译未集成")
+        if (!t.isModelReady) throw IOException("离线翻译模型尚未下载")
+        return withContext(Dispatchers.IO) { t.translate(text) }
+    }
 }
 
 /** ML Kit 端侧翻译占位：P2 阶段集成。 */
