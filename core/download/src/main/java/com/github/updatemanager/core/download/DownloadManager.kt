@@ -34,6 +34,7 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 data class DownloadRequest(
     val taskId: String,
@@ -44,6 +45,8 @@ data class DownloadRequest(
     val urls: List<String>,
     /** release 提供的 checksums，若存在则下载后校验。 */
     val expectedSha256: String? = null,
+    /** 下载完成后是否自动尝试静默安装（充电+Wi-Fi 自动更新场景，仅 Shizuku，不弹系统安装器）。 */
+    val autoInstall: Boolean = false,
 )
 
 /**
@@ -157,7 +160,10 @@ class DownloadManager(
         val request = requests.remove(taskId)
         if (request != null) {
             runCatching { onTaskChanged?.invoke(request, false) }
-            if (_tasks.value[taskId]?.status != DownloadStatus.COMPLETED) partFile(request).delete()
+            if (_tasks.value[taskId]?.status != DownloadStatus.COMPLETED) {
+                partFile(request).delete()
+                deleteSegmentParts(targetFile(request))
+            }
         }
         _tasks.update { it - taskId }
     }
@@ -239,6 +245,7 @@ class DownloadManager(
                 // 如果服务端不支持 Range 或校验失败，清掉半成品，下一个镜像从头开始
                 if (e is RangeNotSupportedException || e is ChecksumMismatchException) {
                     partFile(request).delete()
+                    deleteSegmentParts(targetFile(request))
                     update(taskId) { it.copy(downloadedBytes = 0, totalBytes = -1) }
                 }
             }
@@ -309,7 +316,51 @@ class DownloadManager(
 
     private data class RaceResult(val url: String, val ok: Boolean, val latencyMs: Long)
 
+    /**
+     * 下载单条地址：先探测资源是否支持 Range 且体积足够大，满足条件则分片多线程下载，
+     * 否则退化为单流下载（带断点续传）。
+     */
     private suspend fun downloadFromUrl(taskId: String, url: String, part: File, target: File) {
+        val probe = probeSize(url)
+        if (probe != null && probe.supportsRange && probe.total >= SEGMENT_THRESHOLD) {
+            if (part.exists()) part.delete()
+            deleteSegmentParts(target)
+            downloadSegmented(taskId, url, target, probe.total)
+            return
+        }
+        downloadSingleStream(taskId, url, part, target)
+    }
+
+    private data class SizeProbe(val total: Long, val supportsRange: Boolean)
+
+    private fun probeSize(url: String): SizeProbe? {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "GitHubUpdateManager-Android")
+            .header("Accept", "application/octet-stream")
+            .header("Range", "bytes=0-0")
+            .build()
+        return runCatching {
+            client.newCall(request).execute().use { response ->
+                if (response.code == 206) {
+                    val total = response.header("Content-Range")
+                        ?.substringAfterLast('/')
+                        ?.toLongOrNull()
+                        ?.takeIf { it > 0 } ?: -1L
+                    SizeProbe(total, true)
+                } else if (response.isSuccessful) {
+                    val total = response.body?.contentLength()?.takeIf { it > 0 }
+                        ?: response.header("Content-Length")?.toLongOrNull() ?: -1L
+                    val supportsRange = response.header("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true
+                    SizeProbe(total, supportsRange)
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+    }
+
+    private suspend fun downloadSingleStream(taskId: String, url: String, part: File, target: File) {
         val existing = if (part.exists()) part.length() else 0L
         val builder = Request.Builder()
             .url(url)
@@ -377,6 +428,107 @@ class DownloadManager(
         }
     }
 
+    /** 分片多线程下载：每片独立连接 + 独立重试，全部完成后按序合并。 */
+    private suspend fun downloadSegmented(taskId: String, url: String, target: File, total: Long) {
+        val segSize = (total + SEGMENT_COUNT - 1) / SEGMENT_COUNT
+        val downloaded = AtomicLong(0)
+        val windowBytes = AtomicLong(0)
+        val windowStart = AtomicLong(clock())
+        val lastEmit = AtomicLong(0)
+
+        val onBytes: (Int) -> Unit = { n ->
+            val done = downloaded.addAndGet(n.toLong())
+            windowBytes.addAndGet(n.toLong())
+            val now = clock()
+            val last = lastEmit.get()
+            if (now - last >= EMIT_INTERVAL_MS && lastEmit.compareAndSet(last, now)) {
+                val ws = windowStart.get()
+                val elapsed = (now - ws).coerceAtLeast(1)
+                val speed = windowBytes.get() * 1000 / elapsed
+                emitProgress(taskId, done, total, speed)
+                windowBytes.set(0)
+                windowStart.set(now)
+            }
+        }
+
+        coroutineScope {
+            (0 until SEGMENT_COUNT).map { index ->
+                async(Dispatchers.IO) {
+                    val start = index.toLong() * segSize
+                    if (start >= total) return@async
+                    val end = minOf(start + segSize - 1, total - 1)
+                    val segFile = File(target.parentFile, target.name + ".part$index")
+                    var attempt = 0
+                    while (attempt < 2) {
+                        try {
+                            downloadSegment(url, segFile, start, end, onBytes)
+                            return@async
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            attempt++
+                            segFile.delete()
+                            if (attempt >= 2) throw e
+                        }
+                    }
+                    throw IOException("分片 $index 下载失败")
+                }
+            }.awaitAll()
+        }
+        AppLogger.info("Download", "分片下载完成，开始合并", "target=${target.name}, size=$total")
+        withContext(Dispatchers.IO) { mergeSegments(target) }
+    }
+
+    private suspend fun downloadSegment(url: String, segFile: File, start: Long, end: Long, onBytes: (Int) -> Unit) {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "GitHubUpdateManager-Android")
+            .header("Accept", "application/octet-stream")
+            .header("Range", "bytes=$start-$end")
+            .build()
+        withContext(Dispatchers.IO) {
+            client.newCall(request).execute().use { response ->
+                if (response.code != 206 && response.code != 200) {
+                    throw IOException("HTTP ${response.code}")
+                }
+                val body = response.body ?: throw IOException("响应为空")
+                FileOutputStream(segFile).use { out ->
+                    body.byteStream().use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            out.write(buffer, 0, read)
+                            onBytes(read)
+                        }
+                    }
+                }
+                if (response.code == 206 && segFile.length() != end - start + 1) {
+                    throw IOException("分片不完整（${segFile.length()}/${end - start + 1}）")
+                }
+            }
+        }
+    }
+
+    private fun mergeSegments(target: File) {
+        if (target.exists()) target.delete()
+        FileOutputStream(target).use { out ->
+            for (i in 0 until SEGMENT_COUNT) {
+                val seg = File(target.parentFile, target.name + ".part$i")
+                if (!seg.exists()) continue
+                seg.inputStream().use { it.copyTo(out) }
+            }
+        }
+        deleteSegmentParts(target)
+    }
+
+    private fun deleteSegmentParts(target: File) {
+        for (i in 0 until SEGMENT_COUNT) {
+            File(target.parentFile, target.name + ".part$i").delete()
+        }
+    }
+
     private suspend fun verifyShaIfNeeded(request: DownloadRequest, file: File, taskId: String) {
         val expected = request.expectedSha256?.substringAfter("sha256:", "")?.trim()?.lowercase()
         if (expected.isNullOrBlank()) return
@@ -399,7 +551,7 @@ class DownloadManager(
                     path = it.absolutePath,
                     sizeBytes = it.length(),
                     lastModified = it.lastModified(),
-                    isPartial = it.name.endsWith(".part"),
+                    isPartial = it.name.endsWith(".part") || it.name.matches(Regex(".*\\.part\\d+$")),
                 )
             }
             ?.sortedByDescending { it.lastModified }
@@ -521,6 +673,12 @@ class DownloadManager(
         private const val EMIT_INTERVAL_MS = 200L
         private const val MAX_RACE_CANDIDATES = 5
         private const val PROBE_TIMEOUT_SECONDS = 5L
+
+        /** 超过该体积才启用分片多线程下载。 */
+        private const val SEGMENT_THRESHOLD = 8L * 1024 * 1024
+
+        /** 分片数量（每片一个独立连接，下载后按序合并）。 */
+        private const val SEGMENT_COUNT = 4
     }
 }
 

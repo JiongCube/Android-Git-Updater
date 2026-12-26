@@ -43,6 +43,7 @@ class SettingsStore(private val context: Context) {
         val QUIET_START = intPreferencesKey("quiet_hours_start")
         val QUIET_END = intPreferencesKey("quiet_hours_end")
         val THEME_MIGRATED_CLEAN = booleanPreferencesKey("theme_migrated_clean_default")
+        val AUTO_UPDATE = booleanPreferencesKey("auto_update_wifi_charging")
     }
 
     val themeConfig: Flow<ThemeConfig> = context.settingsDataStore.data.map { prefs ->
@@ -108,6 +109,11 @@ class SettingsStore(private val context: Context) {
         prefs[Keys.SHIZUKU_INSTALL] ?: false
     }
 
+    /** 充电 + Wi-Fi 时自动下载更新并尝试静默安装。 */
+    val autoUpdateEnabled: Flow<Boolean> = context.settingsDataStore.data.map { prefs ->
+        prefs[Keys.AUTO_UPDATE] ?: false
+    }
+
     /** 自定义下载目录（SAF 树 URI 字符串）；null 表示使用默认的应用专属目录。 */
     val downloadDirUri: Flow<String?> = context.settingsDataStore.data.map { prefs ->
         prefs[Keys.DOWNLOAD_DIR]
@@ -164,6 +170,10 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setWifiOnlyDownload(enabled: Boolean) {
         context.settingsDataStore.edit { prefs -> prefs[Keys.WIFI_ONLY] = enabled }
+    }
+
+    suspend fun setAutoUpdateEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs -> prefs[Keys.AUTO_UPDATE] = enabled }
     }
 
     suspend fun setQuietHoursEnabled(enabled: Boolean) {

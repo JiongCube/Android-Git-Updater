@@ -28,6 +28,7 @@ import com.github.updatemanager.core.storage.db.TranslationContentEntity
 import com.github.updatemanager.core.storage.db.WatchedRepoEntity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -119,6 +120,46 @@ class WatchRepository(
 
     suspend fun bindingFor(packageName: String): AppBinding? = bindingDao.find(packageName)?.toModel()
 
+    /** 导出所有关注/绑定仓库为 JSON 文本（用于备份、迁移到新设备或分享给他人）。 */
+    suspend fun exportRepos(): String {
+        val watched = watchDao.getAll()
+        val bindings = bindingDao.getAll()
+        val items = watched.map { w ->
+            val binding = bindings.firstOrNull { it.repoFullName == w.repoFullName }
+            RepoExportItem(
+                repo = w.repoFullName,
+                includePrerelease = w.includePrerelease,
+                trackOnly = binding?.trackOnly == true,
+                packageName = binding?.packageName?.takeIf { binding.trackOnly != true },
+                appLabel = binding?.appLabel?.takeIf { binding.trackOnly != true },
+            )
+        }
+        return json.encodeToString(RepoExport(repos = items))
+    }
+
+    /**
+     * 从 JSON 批量导入仓库：解析每个条目，本机已安装对应应用则绑定应用，否则按「仅关注」导入。
+     * 返回成功导入的仓库数量。
+     */
+    suspend fun importRepos(text: String, installedByPkg: Map<String, InstalledApp>): Int {
+        val parsed = runCatching { json.decodeFromString<RepoExport>(text) }.getOrNull() ?: return 0
+        var count = 0
+        for (item in parsed.repos) {
+            val ref = RepoRefParser.parse(item.repo) ?: continue
+            val pkg = item.packageName
+            val app = if (!item.trackOnly && pkg != null) installedByPkg[pkg] else null
+            if (app != null) {
+                bind(app, ref, item.includePrerelease)
+            } else {
+                bindTrackOnly(ref, item.includePrerelease)
+            }
+            count++
+        }
+        return count
+    }
+
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
     /** 用最新的设备状态刷新绑定记录，返回更新后的绑定。 */
     suspend fun refreshBindingSnapshot(app: InstalledApp): AppBinding? {
         val binding = bindingDao.find(app.packageName) ?: return null
@@ -153,6 +194,22 @@ class WatchRepository(
         trackOnly = trackOnly,
     )
 }
+
+@Serializable
+data class RepoExport(
+    val format: String = "github-update-manager",
+    val version: Int = 1,
+    val repos: List<RepoExportItem> = emptyList(),
+)
+
+@Serializable
+data class RepoExportItem(
+    val repo: String,
+    val includePrerelease: Boolean = false,
+    val trackOnly: Boolean = false,
+    val packageName: String? = null,
+    val appLabel: String? = null,
+)
 
 const val TRACK_ONLY_PREFIX = "repo:"
 

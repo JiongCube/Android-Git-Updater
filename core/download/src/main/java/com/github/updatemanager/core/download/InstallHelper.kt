@@ -90,6 +90,24 @@ class InstallHelper(
         }.onFailure { lastError = it.message ?: "无法调起系统安装器" }.getOrDefault(false)
     }
 
+    /**
+     * 仅静默安装（不弹系统安装器）：用于充电 + Wi-Fi 自动更新场景。
+     * 只在 Shizuku 已授权且安装成功时返回 true；否则返回 false 并记录原因，不打扰用户。
+     */
+    fun installSilently(apkFile: File): Boolean {
+        lastError = null
+        if (!apkFile.exists()) {
+            lastError = "APK 文件不存在"
+            return false
+        }
+        if (!shizukuReady()) {
+            lastError = "Shizuku 不可用，跳过静默安装"
+            AppLogger.info("Install", "自动更新跳过静默安装：Shizuku 未就绪", apkFile.name)
+            return false
+        }
+        return ShizukuSupport.install(apkFile)
+    }
+
     fun buildUninstallIntent(packageName: String): Intent =
         Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
